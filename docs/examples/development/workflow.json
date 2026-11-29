@@ -1609,6 +1609,11 @@
       "from": "busy-pr-intent-apply",
       "to": "pr-intent-apply",
       "on": "complete"
+    },
+    {
+      "from": "review-input",
+      "to": "brief",
+      "on": "reviewed"
     }
   ]
 }

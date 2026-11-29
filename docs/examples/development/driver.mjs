@@ -194,11 +194,11 @@ async function executeStage(name, input) {
       error: input.error,
       actor: input.actor,
     });
-    return result(changed.outcome, store.envelope(changed.item, { pr: changed.item.pr ?? null }));
+    return result(changed.outcome, store.envelope(changed.item, { pr: changed.item.pr ?? null, ...(changed.item.implementation ?? {}) }));
   }
   if (name === 'notify-pr-rework') {
     const changed = await pullRequests.notifyRework(store, id, claimId);
-    return result(changed.outcome, store.envelope(changed.item, { pr: changed.item.pr ?? null, ...(changed.item.implementation ?? {}) }));
+    return result(changed.outcome, store.envelope(changed.item, { pr: changed.item.pr ?? null }));
   }
   if (name === 'pr-request-changes') {
     const changed = await pullRequests.requestChanges(store, id, claimId, { feedback: input.feedback ?? null, reason: input.reason ?? null });
@@ -210,11 +210,13 @@ async function executeStage(name, input) {
     return result('complete', store.envelope(item, { brief: item.brief ?? null, pr: item.pr ?? null }));
   }
   if (name === 'review-input') {
-    const item = await store.mutate(id, claimId, item => {
-      if (!['reviewing', 'human-pending'].includes(item.status) || item.implementation?.artifactRef !== input.artifactRef || item.implementation.commit !== input.commit) throw new Error('Review input must match current immutable implementation');
-      if (item.status === 'human-pending') item.status = 'reviewing';
-    });
-    return result('complete', store.envelope(item, { ...item.implementation }));
+    const admitted = await store.admitReview(id, claimId, { artifactRef: input.artifactRef, commit: input.commit });
+    return result(admitted.outcome === 'admitted' ? 'complete' : admitted.outcome, store.envelope(admitted.item, {
+      ...(admitted.item.implementation ?? {}),
+      reviewRef: admitted.reviewRef ?? null,
+      reason: admitted.reason ?? null,
+      admission: admitted.item.reviewAdmission ?? null,
+    }));
   }
   if (name === 'record-review') {
     const review = await worktrees.recordReview(store, id, claimId, input);
