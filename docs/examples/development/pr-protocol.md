@@ -72,6 +72,7 @@ workflow 只认这些确定性信号：
 - 精确命令（`@workflow approve|reject`、`@workflow merge|stop`、`[verdict=...]`、正式 review）仍是确定性路径。
 - 旧 head/revision 的授权自然语言命令会收到一条回执，说明目标/当前值和“未自动应用”，并按评论 id 只回一次；`@workflow 确认按当前 head 处理`（issue 为 `revision`）可显式复用最近一条旧指令，但绝不会静默应用。
 - 命令是操作生命周期：accepted → running → completed（新 revision/head 通知 `A → B`、请检查）；运行期间到达的命令记为 queued，不自动应用也不静默覆盖；只有从未接受或目标被无关推送改变时才是 stale。
+- intent agent 读取完整讨论：全部 issue 评论和正式 review（含旧 head/revision），按页读取；最新正文优先，较旧正文可能截断/省略但 id/作者/时间保留。命令识别仍只按当前 head/revision 窗口。
 
 ## 4. 合并门与策略
 
@@ -137,6 +138,7 @@ mid/high 风险的挖掘需求在**业务仓库的 issue**上审批，每个需�
 6. `<details>`：脱敏后的完整证据、file:line 和备选方案。
 
 - 标签：`workflow:requirement-review`（待审）、`workflow:requirement-approved`、`workflow:requirement-rejected`。
+- `workflow:needs-action`：PR 与 issue 共用，只表示“工作流在等人回答，自己不会继续”。添加：PR 等待合并/返修/停止决定、返修新 head 待检查、需求待审、意图判定失败或提问澄清、重试耗尽。移除：决定已记录、合并/关闭、需求已决、重新全自动。以当前标签为准，崩溃留下的旧标签下次轮询纠正。
 - 只有 OWNER / MEMBER / COLLABORATOR 的评论生效；拒绝必须带理由，否则工作流回评论要求补充。
 - 决定按 revision 绑定：发布前已有的评论不计入，返修后工作流更新同一 issue 并重新打开；旧 revision 的评论不能批准新内容。
 - **发布前确定性脱敏**：绝对路径、用户主目录、邮箱、长令牌和私有地址替换为占位符；审批对象是脱敏后的公开版，执行以本地记录为准。
@@ -160,7 +162,7 @@ $env:DSH_WORKFLOW_INPUT = '{"dataRoot":"C:/work/project-workflow-data","apply":t
 node docs/examples/development/driver.mjs pr-init
 ```
 
-默认只创建标签（PR 标签和三个需求审批标签）和缺失的 PR template；**不自动修改 branch protection 或仓库 merge method**。这两项会影响所有贡献者，必须由仓库管理员单独确认后手动配置。
+默认只创建标签（PR 标签、`workflow:needs-action` 和三个需求审批标签）和缺失的 PR template；**不自动修改 branch protection 或仓库 merge method**。这两项会影响所有贡献者，必须由仓库管理员单独确认后手动配置。
 
 有意使用手动合并门禁的仓库（merge commits 开启、不做 branch protection）可以加 `manualGate:true`：
 
