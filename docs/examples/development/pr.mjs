@@ -600,8 +600,16 @@ async function verifyReviewedCommit(store, item) {
 async function verifyExternalMerge(store, item) {
   const reviewed = await verifyReviewedCommit(store, item);
   await targetReadyForMerge(store);
-  const head = commitId(await git(store.config.repoRoot, 'rev-parse', 'HEAD'));
-  const mergeCommit = item.pr?.mergeCommit ? commitId(item.pr.mergeCommit) : null;
+  const baseHead = commitId(await git(store.config.repoRoot, 'rev-parse', 'HEAD'));
+  // The merge commit must come from GitHub, not from whatever the local base
+  // happens to point at: two merges in a row would otherwise record the same
+  // sha for both.
+  let mergeCommit = item.pr?.mergeCommit ? commitId(item.pr.mergeCommit) : null;
+  if (!mergeCommit && item.pr?.number) {
+    try { mergeCommit = commitId((await viewPr(store, item.pr.number))?.mergeCommit ?? '') || null; }
+    catch { mergeCommit = null; }
+  }
+  if (!mergeCommit && item.pr?.mergeDecision?.mergeCommit) mergeCommit = commitId(item.pr.mergeDecision.mergeCommit);
   const reviewedInBase = await ancestor(store.config.repoRoot, reviewed);
   const mergedInBase = mergeCommit ? await ancestor(store.config.repoRoot, mergeCommit) : false;
   if (!reviewedInBase && !mergedInBase) throw new Error('PR is marked merged but neither the approved commit nor GitHub\'s merge commit is in the base branch; inspect the external merge before accepting it.');
@@ -612,7 +620,8 @@ async function verifyExternalMerge(store, item) {
     externalMergeMethod: reviewedInBase ? 'merge-commit' : (mergeCommit ? 'squash-or-rebase' : 'github-reported-merged'),
     reviewedCommit: reviewed,
     pr: item.pr,
-    mergeCommit: item.pr.mergeDecision?.mergeCommit ?? mergeCommit ?? head,
+    mergeCommit,
+    baseHeadAtVerification: baseHead,
     verifiedAt: new Date().toISOString(),
   };
   // A merged requirement is terminal: its seed returns to the rotation.
