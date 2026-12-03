@@ -5,6 +5,7 @@ import {mkdtemp, mkdir, rm, readFile, writeFile, readdir, cp} from 'node:fs/prom
 import {tmpdir} from 'node:os';
 import {join, isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {crc32} from 'node:zlib';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ProductMaterials} from '../kernel/dsh/packages/mirally/mirally-product/src/materials.mjs';
 
@@ -149,4 +150,67 @@ test('a relocated owned home reopens relative deliverables without the original 
   const moved = new ProductMaterials({...f.product, home: relocated});
   assert.equal((await moved.read(artifact.id)).data.toString('utf8'), '可迁移内容');
   assert.equal((await moved.list('one')).artifacts[0].id, artifact.id);
+});
+
+/** One stored-entry ZIP writer, so an intake fixture can carry a container state no parser reported. */
+function zipArchive(entries, flags = 0) {
+  const parts = [], directory = []; let offset = 0, count = 0;
+  for (const [entry, content] of Object.entries(entries)) {
+    const name = Buffer.from(entry, 'utf8'), crc = crc32(content) >>> 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(flags, 6);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(content.length, 18); local.writeUInt32LE(content.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    parts.push(local, name, content);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(flags, 8);
+    central.writeUInt32LE(crc, 16); central.writeUInt32LE(content.length, 20); central.writeUInt32LE(content.length, 24);
+    central.writeUInt16LE(name.length, 28); central.writeUInt32LE(offset, 42);
+    directory.push(central, name);
+    offset += local.length + name.length + content.length; count += 1;
+  }
+  const packed = Buffer.concat(directory), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(count, 8); end.writeUInt16LE(count, 10);
+  end.writeUInt32LE(packed.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, packed, end]);
+}
+
+test('an unexpected parser failure stays findable by the host while the user keeps the material note', async t => {
+  // An entry flagged encrypted is refused by the container reader, which is not damage a document
+  // parser reported: the user keeps the actionable note and the host keeps the reason it named.
+  const f = await fixture(t), logs = [];
+  f.product.ctx.logger = {warn: message => logs.push(message)};
+  const encrypted = zipArchive({'word/document.xml': Buffer.from('<document><t>秘密内容</t></document>')}, 0x0001);
+  const record = await f.materials.upload({conversation_id: 'one', name: '加密方案.docx', media_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: b64(encrypted)});
+  assert.equal(record.status, 'error'); assert.equal(record.readingState, 'error');
+  assert.match(record.note, /^材料解析失败（.+），请换用文本或图片。$/);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /^Material parse: 加密方案\.docx: \w*Error: /);
+  assert.ok(logs[0].length < 400, `log line was ${logs[0].length} characters`);
+  // Damage a parser does report is material state, not a product fault to hunt down, so it stays out of the log.
+  const damaged = await f.materials.upload({conversation_id: 'one', name: '坏文档.docx', media_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: b64(Buffer.from('PK\x03\x04 not a real zip'))});
+  assert.equal(damaged.status, 'error'); assert.match(damaged.note, /材料解析失败/);
+  assert.equal(logs.length, 1);
+});
+
+test('the host bounds what it records from a flooding or unterminated extractor log', async t => {
+  const f = await fixture(t), logs = [];
+  f.product.ctx.logger = {warn: message => logs.push(message)};
+  const worker = await mkdtemp(join(tmpdir(), 'mirally worker 中文 '));
+  t.after(() => rm(worker, {recursive: true, force: true}));
+  await mkdir(join(worker, 'mirally', 'framework'), {recursive: true});
+  await writeFile(join(worker, 'mirally', '__init__.py'), '', 'utf8');
+  await writeFile(join(worker, 'mirally', 'framework', '__init__.py'), '', 'utf8');
+  await writeFile(join(worker, 'mirally', 'framework', 'materials.py'),
+    'import sys\n' +
+    "print('noise ' * 4000, file=sys.stderr)\n" +
+    "for _ in range(2): print('mirally material parse unexpected: RuntimeError: ' + '诊断' * 4000, file=sys.stderr)\n" +
+    "sys.stderr.write('mirally material parse unexpected: LookupError: unterminated tail')\n" +
+    'sys.stderr.flush()\n' +
+    'print(\'{"status":"ready","text":"ok"}\')\n', 'utf8');
+  const record = await new ProductMaterials({...f.product, root: worker}).upload({conversation_id: 'one', name: '长日志.txt', data: b64('material')});
+  assert.equal(record.status, 'ready'); assert.equal(record.note, undefined);
+  assert.equal(logs.length, 3);
+  assert.ok(logs.every(line => line.length < 400), `log lines were ${logs.map(line => line.length).join(',')}`);
+  assert.match(logs[2], /LookupError: unterminated tail$/);
 });
