@@ -210,8 +210,18 @@ async function executeStage(name, input) {
     return result('complete', store.envelope(item, { brief: item.brief ?? null, pr: item.pr ?? null }));
   }
   if (name === 'review-input') {
-    const admitted = await store.admitReview(id, claimId, { artifactRef: input.artifactRef, commit: input.commit });
-    return result(admitted.outcome === 'admitted' ? 'complete' : admitted.outcome, store.envelope(admitted.item, {
+    let admitted = await store.admitReview(id, claimId, { artifactRef: input.artifactRef, commit: input.commit });
+    // A rework that finished before this packet ran makes the requested
+    // implementation stale. Review the current implementation instead of
+    // stranding the packet with an outcome the graph has no edge for.
+    if (admitted.outcome === 'superseded' && admitted.reason === 'current implementation differs' && admitted.item?.implementation) {
+      const current = admitted.item.implementation;
+      admitted = await store.admitReview(id, claimId, { artifactRef: current.artifactRef, commit: current.commit });
+    }
+    // An implementation that is already admitted is exactly what the reviewer
+    // needs; repeating the request is idempotent, not a failure.
+    const completed = admitted.outcome === 'admitted' || admitted.reason === 'already-admitted';
+    return result(completed ? 'complete' : admitted.outcome, store.envelope(admitted.item, {
       ...(admitted.item.implementation ?? {}),
       reviewRef: admitted.reviewRef ?? null,
       reason: admitted.reason ?? null,
