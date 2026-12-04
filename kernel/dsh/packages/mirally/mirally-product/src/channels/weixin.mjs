@@ -165,6 +165,9 @@ export class WeixinChannel {
     this.stoppingStops = new Map();
     this.numberedLists = new WeixinNumberedLists(this.now);
     this.closed = false;
+    this.pumping = null;
+    // Last outbox-pump diagnostic, used to log each distinct failure once (logPumpFailure).
+    this.pumpStage = null; this.pumpFailure = null;
     this.management = Promise.resolve();
     this.calendar = new WeixinCalendar(this);
     this.media = new WeixinInboundMedia(product, {fixtureOrigin: allowLoopback && this.baseUrl.startsWith('http:') ? this.baseUrl : undefined});
@@ -369,7 +372,9 @@ export class WeixinChannel {
         }
         if (typeof update.get_updates_buf === 'string' && update.get_updates_buf)
           await this.store('cursor', {installation_id: state.installation_id, revision: state.revision, cursor: update.get_updates_buf});
-        await this.pump();
+        // A queue-side pump fault is logged by pump(); it is not the transport
+        // dropping, so it must not flip this connected poll into reconnecting.
+        await this.pump().catch(() => {});
         // A compliant server holds the request. Also bound a fast empty response.
         await pause(250, controller.signal);
       } catch (error) {
@@ -780,18 +785,27 @@ export class WeixinChannel {
 
   pump() {
     if (this.pumping) return this.pumping;
-    this.pumping = this.dispatchOutbox().finally(() => { this.pumping = null; });
+    this.pumping = this.dispatchOutbox()
+      .then(() => { this.pumpFailure = null; })
+      .catch(error => { this.logPumpFailure(error); throw error; })
+      .finally(() => { this.pumping = null; });
     return this.pumping;
   }
 
   async dispatchOutbox() {
     if (this.closed || !this.connection || this.connection.signal.aborted || this.phase === 'login_required') return;
+    this.pumpStage = 'state';
     const state = await this.state();
     if (!state.bound || !state.enabled) return;
+    this.pumpStage = 'outbox';
     const {deliveries} = await this.store('outbox', {installation_id: state.installation_id, limit: 1000});
     for (const pending of deliveries) {
       if (this.closed || !this.connection || this.connection.signal.aborted) return;
-      if (this.outboundMedia.isMedia(pending) && await this.outboundMedia.readiness(pending) === 'wait') continue;
+      if (this.outboundMedia.isMedia(pending)) {
+        this.pumpStage = 'media';
+        if (await this.outboundMedia.readiness(pending) === 'wait') continue;
+      }
+      this.pumpStage = 'claim';
       const {delivery} = await this.store('claim', {delivery_id: pending.delivery_id});
       if (delivery.status !== 'sending' || !delivery.state) continue;
       let status = 'unknown', receipt, acceptedParts = 0, failedPart;
@@ -826,6 +840,7 @@ export class WeixinChannel {
         if (error.credentialStale) { this.phase = 'login_required'; this.error = '微信登录已失效，请重新扫码。'; this.connection?.abort(); }
         else this.error = status === 'unknown' ? '有回复未能确认发送，请在桌面查看；不会自动重发。' : '有回复未能送出，请在桌面查看发送状态。';
       } finally { this.sendController = null; }
+      this.pumpStage = 'ack';
       const acknowledged = await this.store('ack', {delivery_id: delivery.delivery_id, status, ...(receipt ? {receipt} : {})});
       await ackReminder(this,delivery,acknowledged.delivery?.status ?? status);
       this.numberedLists.settle(delivery.key, status === 'sent' && acknowledged.delivery?.status === 'sent');
@@ -839,6 +854,24 @@ export class WeixinChannel {
       }
       if (status !== 'sent' && !(status === 'cancelled' && delivery.key?.startsWith('received:'))) return;
     }
+  }
+
+  /**
+   * Queue-side pump failures are swallowed by every fire-and-forget caller, so
+   * write one bounded host.log line naming the failing stage, the error code and
+   * a single-line truncated message — never the delivery body, a credential or a
+   * path. The 1s retry re-runs the same fault, so log a given failure once; a
+   * pump that completes re-arms it so the next failure surfaces again.
+   */
+  logPumpFailure(error) {
+    const stage = this.pumpStage || 'dispatch';
+    const code = typeof error?.code === 'string' ? error.code : 'error';
+    const message = String(error?.message ?? error ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const line = `Weixin outbox pump: stage=${stage} code=${code}${message ? ` message=${message}` : ''}`;
+    const diagnostic = line.length > 400 ? `${line.slice(0, 397)}…` : line;
+    if (diagnostic === this.pumpFailure) return;
+    this.pumpFailure = diagnostic;
+    this.product?.ctx?.logger?.warn?.(diagnostic);
   }
 
   async stop() {

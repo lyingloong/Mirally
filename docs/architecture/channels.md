@@ -1,6 +1,6 @@
 # 消息渠道：微信、语音与手机
 
-更新：2026-10-31，Asia/Shanghai。状态：现行。相关实现：`mirally/framework/channels.py`、`kernel/dsh/packages/mirally/mirally-product/src/channels/`、`src/mobile.mjs`、`speech-service.mjs`。
+更新：2026-12-04，Asia/Shanghai。状态：现行。相关实现：`mirally/framework/channels.py`、`kernel/dsh/packages/mirally/mirally-product/src/channels/`、`src/mobile.mjs`、`speech-service.mjs`。
 
 微信是默认的手机入口，不需要自建云服务器或公网端口。手机网页是可选扩展，与微信共用同一产品状态和 DSH 会话。两种渠道都不复制聊天历史，也不另建模型路由。
 
@@ -66,6 +66,7 @@
 - 仅明确关联的助手正文经持久队列回发，过滤思考和原始工具信息；长回复超过 14000 字时标出截断位置，并按 `（1/3）` 中文前缀顺序分段，部分失败后停止余下段落。
 - 平台接受、手机实收和用户已读分开记录；未知发送不自动重发。重启不重放旧模型输入，无法核实的历史积压保留状态。
 - 电脑离线、睡眠、退出或断网时无法接收微信指令或即时发送通知；关闭到托盘可以继续收发。
+- 出站派发队列由本地定时器每秒轮询，状态读取、outbox、claim、媒体就绪与 ack 等队列侧阶段的失败写入一条 host.log 诊断：单行、有界、相同失败去重，只含阶段、错误代码和截断消息，不含投递正文、凭据或投递 ID。该失败不等同于微信传输断线，连接状态不因此进入“重连中”。
 
 ## 手机网页
 

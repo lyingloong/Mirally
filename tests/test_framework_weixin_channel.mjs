@@ -23,7 +23,7 @@ function fixture(t, {unbound = false, qrResults = [], sendText, updates, mode, c
     peer_id: unbound ? null : 'owner', bot_id: unbound ? null : 'bot', token: unbound ? null : 'private-bot-token',
     base_url: 'https://ilinkai.weixin.qq.com', conversation_id: unbound ? null : 'conversation-one', cursor: '', context_token: null,
     ...(mode ? {mode} : {})};
-  const calls = [], events = new Map(), deliveries = new Map(), completions = new Map();
+  const calls = [], events = new Map(), deliveries = new Map(), completions = new Map(), warnings = [];
   const snapshots = () => ({...state, outbox_counts: {pending: [...deliveries.values()].filter(d => d.status === 'pending').length,
     unknown: [...deliveries.values()].filter(d => d.status === 'unknown').length, failed: [...deliveries.values()].filter(d => d.status === 'failed').length}});
   const current = p => {
@@ -31,6 +31,8 @@ function fixture(t, {unbound = false, qrResults = [], sendText, updates, mode, c
       throw Object.assign(Error('scope changed'), {code: 'CONFLICT'});
   };
   const product = {
+    // Records host.log diagnostics so tests can assert on the pump-failure line.
+    ctx: {logger: {warn: message => warnings.push(String(message)), info: () => {}, debug: () => {}, error: message => warnings.push(String(message))}},
     rpc: async (method, params = {}) => {
       calls.push({kind: 'rpc', method, params: structuredClone(params)});
       const name = method.replace('channel.weixin.', '');
@@ -132,7 +134,7 @@ function fixture(t, {unbound = false, qrResults = [], sendText, updates, mode, c
   });
   const channel = new WeixinChannel(product, {apiFactory, now: clock});
   t.after(async () => {await channel.stop();});
-  return {channel, product, calls, events, deliveries, completions, state: snapshots};
+  return {channel, product, calls, events, deliveries, completions, warnings, state: snapshots};
 }
 
 function inbound(id = 'message-one', text = '实验进展怎么样？', extra = {}) {
@@ -813,3 +815,55 @@ test('Weixin can switch to a complete short legacy conversation ID without allow
   assert.equal(f.state().conversation_id, 'main');
   assert.match([...f.deliveries.values()].at(-1).text, /已切换到/);
 });
+
+test('Weixin outbox pump failure logs one bounded diagnostic and re-arms after a clean pump', async t => {
+  const f = fixture(t);
+  // A queue-side fault whose message carries a newline, the delivery body, an
+  // absolute path and a credential: none of those may reach host.log.
+  const body = '投递正文' + '机密投递内容 '.repeat(60);
+  const error = Object.assign(
+    Error(`sidecar outbox drain failed\n${'retrying pending batch. '.repeat(20)}${body}\nC:\\Users\\lazeloong\\private-bot-token`),
+    {code: 'INTERNAL_ERROR'});
+  let failOutbox = true;
+  const rpc = f.product.rpc;
+  f.product.rpc = async (method, params) => {
+    if (method === 'channel.weixin.outbox' && failOutbox) throw error;
+    return rpc(method, params);
+  };
+  f.channel.connection = new AbortController();
+  await assert.rejects(f.channel.pump(), {code: 'INTERNAL_ERROR'});
+  assert.equal(f.warnings.length, 1);
+  const [line] = f.warnings;
+  assert.ok(!line.includes('\n') && !line.includes('\r'), 'diagnostic must be a single line');
+  assert.ok(line.length <= 400, `diagnostic must stay bounded (got ${line.length} chars)`);
+  assert.match(line, /^Weixin outbox pump: stage=outbox\b/);
+  assert.match(line, /\bINTERNAL_ERROR\b/);
+  assert.ok(!line.includes('投递正文'), 'diagnostic must not carry the delivery body');
+  assert.ok(!line.includes('private-bot-token'), 'diagnostic must not carry a credential');
+  assert.ok(!line.includes('C:\\'), 'diagnostic must not carry an absolute path');
+  // The same consecutive failure is logged once, despite the 1s retry re-running it.
+  await assert.rejects(f.channel.pump(), {code: 'INTERNAL_ERROR'});
+  assert.equal(f.warnings.length, 1);
+  // A pump that completes re-arms the diagnostic so the next failure surfaces again.
+  failOutbox = false;
+  await f.channel.pump();
+  failOutbox = true;
+  await assert.rejects(f.channel.pump(), {code: 'INTERNAL_ERROR'});
+  assert.equal(f.warnings.length, 2);
+});
+
+test('Weixin outbox pump failure is logged without masquerading as a transport disconnect', async t => {
+  const f = fixture(t, {updates: async () => ({msgs: []})});
+  const error = Object.assign(Error('sidecar outbox unavailable'), {code: 'INTERNAL_ERROR'});
+  const rpc = f.product.rpc;
+  f.product.rpc = async (method, params) => {
+    if (method === 'channel.weixin.outbox') throw error;
+    return rpc(method, params);
+  };
+  await f.channel.start();
+  await waitFor(() => f.warnings.length > 0 && f.channel.phase === 'connected');
+  assert.equal(f.channel.phase, 'connected');
+  assert.match(f.warnings[0], /^Weixin outbox pump: stage=outbox\b/);
+  assert.doesNotMatch((await f.channel.status()).last_error ?? '', /微信暂时断开，正在重新连接。/);
+});
+
