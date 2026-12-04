@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {AsyncLocalStorage} from 'node:async_hooks';
+import {loadLinkedom} from '../tools/testing/dependencies.cjs';
 import {installBrowserCapabilities} from '../kernel/dsh/packages/mirally/mirally-product/src/browser-capabilities.mjs';
 
 test('browser starts lazily, respects scope and discards an in-flight startup after session close',async()=>{
@@ -110,5 +111,117 @@ test('browser read does not stitch a rewritten page onto the previous page and r
     assert.equal(third.truncated,false);assert.ok(!('next_offset'in third));
     assert.equal(restart.text+second.text+third.text,rewritten);
     assert.ok(!(restart.text+second.text+third.text).includes(text.slice(0,300)),'the discarded version must not leak into the continuation');
+  } finally {await pack.dispose();}
+});
+
+// Click and fill resolve their target on the already-open page before any confirmation is requested. The
+// fake page answers the two read-only lookups against a linkedom document, so selector matching, the
+// associated <label> lookup and the innerText fallback run for real, while every executed page action is
+// recorded so a refused or unresolvable action is provably absent. The document is complete because the
+// whole-page snapshot hashes documentElement, which a bare fragment would leave empty.
+const PAGE_HTML='<!doctype html><html><head><title>Fixture</title></head><body><label for="email">邮箱</label><input id="email"><button id="del">删除</button><p class="dup">一</p><p class="dup">二</p></body></html>';
+
+function actionFixture() {
+  const {parseHTML}=loadLinkedom();
+  const {document}=parseHTML(PAGE_HTML);
+  const actions=[],approvals=[],state={launches:0,navigated:0};
+  const withDocument=async run=>{globalThis.document=document;globalThis.location={href:'http://fixture.test/page'};try{return await run();}finally{delete globalThis.document;delete globalThis.location;}};
+  const page={isClosed:()=>false,setDefaultTimeout(){},on(){},url:()=>'http://fixture.test/page',title:async()=>'Fixture',
+    goto:async()=>{state.navigated++;},
+    evaluate:(fn,args)=>withDocument(()=>fn(args)),
+    locator:selector=>({click:async()=>{actions.push(`click ${selector}`);},fill:async value=>{actions.push(`fill ${selector}=${value}`);}})};
+  const tools=new Map();
+  const host={ctx:{tools:{register:tool=>tools.set(tool.name,tool)}},nativeConversations:new Map([['s',{}]]),consumedCommandId:()=>'c',commandPolicy:()=>({origin:'desktop'}),checkCommandScope:async()=>{},authorizations:new AsyncLocalStorage(),guard:async()=>{},
+    actionGate:{request:async item=>{approvals.push(item);return true;}}};
+  const browser={isConnected:()=>true,newContext:async()=>({route:async()=>{},newPage:async()=>page,close:async()=>{}}),close:async()=>{}};
+  const pack=installBrowserCapabilities(host,{launch:async()=>{state.launches++;return browser;}});
+  const call=(name,args)=>tools.get(name).execute(args,{agent:{id:'s'},signal:new AbortController().signal});
+  const open=()=>call('mirally_browser_open',{url:'http://fixture.test/page'});
+  return {document,host,actions,approvals,state,call,open,pack};
+}
+
+test('browser click names the resolved element in one confirmation and clicks exactly once after approval',async()=>{
+  const {actions,approvals,state,open,call,pack}=actionFixture();
+  try {
+    await open();
+    assert.deepEqual(actions,[],'approval alone never touches the page');
+    const clicked=await call('mirally_browser_click',{selector:'#del'});
+    assert.equal(clicked.url,'http://fixture.test/page');
+    assert.equal(approvals.length,2,'the target lookup adds no second confirmation');
+    const detail=JSON.parse(approvals[1].detail);
+    assert.equal(detail.selector,'#del');assert.equal(detail.tag,'button');assert.equal(detail.label,'删除');
+    assert.deepEqual(actions,['click #del']);
+    assert.equal(state.navigated,1);
+  } finally {await pack.dispose();}
+});
+
+test('browser click records one confirmation and no page action when the human refuses',async()=>{
+  const {host,actions,approvals,open,call,pack}=actionFixture();
+  try {
+    await open();
+    host.actionGate.request=async item=>{approvals.push(item);return false;};
+    await assert.rejects(call('mirally_browser_click',{selector:'#del'}),/未获批准/);
+    assert.equal(approvals.length,2);
+    assert.deepEqual(actions,[],'a refused click never reaches the page');
+  } finally {await pack.dispose();}
+});
+
+test('browser fill shows the associated label in the confirmation and fills once after approval',async()=>{
+  const {actions,approvals,open,call,pack}=actionFixture();
+  try {
+    await open();
+    const filled=await call('mirally_browser_fill',{selector:'#email',value:'someone@example.test'});
+    assert.equal(filled.filled,true);
+    const detail=JSON.parse(approvals.at(-1).detail);
+    assert.equal(detail.selector,'#email');assert.equal(detail.tag,'input');assert.equal(detail.id,'email');
+    assert.equal(detail.label,'邮箱');assert.equal(detail.value,'someone@example.test');
+    assert.deepEqual(actions,[`fill #email=${'someone@example.test'}`]);
+  } finally {await pack.dispose();}
+});
+
+test('browser click and fill refuse an unusable target before any confirmation and never act',async()=>{
+  const {actions,approvals,open,call,pack}=actionFixture();
+  try {
+    await open();
+    for(const [selector,pattern] of [['#nope',/没有匹配/],['.dup',/匹配到 2 个/],['##',/不是有效的 CSS 选择器/]]) {
+      const asks=approvals.length, acted=actions.length;
+      await assert.rejects(call('mirally_browser_click',{selector}),pattern);
+      await assert.rejects(call('mirally_browser_fill',{selector,value:'x'}),pattern);
+      assert.equal(approvals.length,asks,`${selector} must not request confirmation`);
+      assert.equal(actions.length,acted,`${selector} must not touch the page`);
+    }
+  } finally {await pack.dispose();}
+});
+
+test('browser click and fill still reject a page that changed while the confirmation was pending',async()=>{
+  const {document,host,actions,open,call,pack}=actionFixture();
+  try {
+    await open();
+    host.actionGate.request=async()=>{document.querySelector('#del').textContent='已改动';return true;};
+    await assert.rejects(call('mirally_browser_click',{selector:'#del'}),/网页已变化/);
+    assert.deepEqual(actions,[],'a stale page never receives the confirmed action');
+  } finally {await pack.dispose();}
+});
+
+test('browser click and fill ask for an open page instead of launching a browser',async()=>{
+  const {actions,approvals,state,call,pack}=actionFixture();
+  try {
+    await assert.rejects(call('mirally_browser_click',{selector:'#del'}),/没有已打开的网页/);
+    await assert.rejects(call('mirally_browser_fill',{selector:'#email',value:'x'}),/没有已打开的网页/);
+    assert.equal(approvals.length,0,'no page means no confirmation');
+    assert.deepEqual(actions,[]);
+    assert.equal(state.launches,0,'a missing page must not start a browser');
+  } finally {await pack.dispose();}
+});
+
+test('browser open rejects an unusable address before requesting confirmation',async()=>{
+  const {actions,approvals,state,call,pack}=actionFixture();
+  try {
+    for(const url of ['file:///etc/passwd','http://user:pass@example.test/','not-a-url']) {
+      await assert.rejects(call('mirally_browser_open',{url}),/仅支持|网页地址无效/);
+    }
+    assert.equal(approvals.length,0,'an address that cannot load is never offered for approval');
+    assert.deepEqual(actions,[]);
+    assert.equal(state.launches,0,'a refused address must not start a browser');
   } finally {await pack.dispose();}
 });
