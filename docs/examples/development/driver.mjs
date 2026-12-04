@@ -102,7 +102,14 @@ async function executeStage(name, input) {
     const ref = absolute(input.dataRef, 'seed dataRef');
     const store = await DevelopmentStore.open(path.dirname(path.dirname(ref)));
     if (store.seedRef(seedId(input.seedId)) !== ref) throw new Error('Seed ref/id mismatch');
-    const item = await store.proposeSeed({ seedId: input.seedId, claimId: input.claimId, proposal: input.proposal, reason: input.reason });
+    // A mined proposal is untrusted model output: coerce list fields instead of
+    // failing the packet, and treat an unusable proposal as no proposal so the
+    // seed returns to the rotation.
+    const raw = input.proposal && typeof input.proposal === 'object' ? input.proposal : null;
+    const proposal = raw && asText(raw.title) && asText(raw.summary)
+      ? { ...raw, why: asBullets(raw.why, 6), acceptance: asBullets(raw.acceptance, 8), risk: ['low', 'mid', 'high'].includes(raw.risk) ? raw.risk : 'mid' }
+      : null;
+    const item = await store.proposeSeed({ seedId: input.seedId, claimId: input.claimId, proposal, reason: input.reason });
     return item ? result('queued', store.envelope(item)) : result('idle', { dataRef: ref, cwd: store.config.repoRoot, label: 'No proposal; seed returned to the rotation', reason: input.reason ?? null });
   }
   if (name === 'pr-init') {
@@ -229,7 +236,18 @@ async function executeStage(name, input) {
     }));
   }
   if (name === 'record-review') {
-    const review = await worktrees.recordReview(store, id, claimId, input);
+    // Models sometimes return evidence as an array/object, or omit it. Keep the
+    // completed review instead of discarding it, and say plainly when the
+    // reviewer supplied no separate verification text.
+    const summary = asText(input.summary);
+    const verification = asText(input.verification);
+    if (!summary && !verification) throw new Error('Invalid review evidence');
+    const review = await worktrees.recordReview(store, id, claimId, {
+      ...input,
+      summary: summary || 'Review completed without a written summary.',
+      verification: verification || `The reviewer did not supply separate verification evidence; summary only:\n${summary}`,
+      reviewer: asText(input.reviewer, 200) || 'reviewer',
+    });
     return result(review.outcome, store.envelope(review.item, { artifactRef: review.artifactRef, commit: review.commit, reviewRef: review.reviewRef }));
   }
   if (name === 'merge-decision') {
@@ -248,6 +266,22 @@ async function executeStage(name, input) {
   throw new Error(`Unknown example stage: ${name}`);
 }
 function rootEnvelope(store) { return { dataRef: path.join(store.root, 'config.json'), cwd: store.config.repoRoot, label: 'Development queues', dataRoot: store.root }; }
+/** Model output is untrusted: accept a string, list or object and flatten it. */
+function asText(value, max = 20_000) {
+  if (typeof value === 'string') return value.trim().slice(0, max);
+  if (Array.isArray(value)) return value.map(entry => typeof entry === 'string' ? entry : JSON.stringify(entry)).join('\n').trim().slice(0, max);
+  if (value && typeof value === 'object') return JSON.stringify(value).slice(0, max);
+  return '';
+}
+/** List fields are arrays of short bullets; split common separators instead of failing. */
+function asBullets(value, limit) {
+  const rows = Array.isArray(value) ? value : (typeof value === 'string' ? value.split(/\r?\n|[；;]|(?:^|\s)[-*]\s+/) : []);
+  return rows
+    .map(entry => typeof entry === 'string' ? entry.trim() : (entry == null ? '' : JSON.stringify(entry)))
+    .filter(Boolean)
+    .map(entry => entry.slice(0, 300))
+    .slice(0, limit);
+}
 function positiveInteger(value, fallback, name) {
   const number = value ?? fallback;
   if (!Number.isInteger(number) || number < 1 || number > 100) throw new Error(`${name} must be 1..100`);
