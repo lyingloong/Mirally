@@ -217,17 +217,28 @@ class CiScopeTests(unittest.TestCase):
 WORKFLOW = ROOT / ".github/workflows/mirally-pr.yml"
 
 # Pure-offline product modules that must stay in the CI subset.
+# Added by req-baseline-dx-tooling-r2: the installer setup UI (ordering and failure paths),
+# session stop/resume, model catalog, stdio pipe framing, speech, companion geometry and
+# restore, and the native window menu ran in no CI job at all (38 tests, sub-second).
 OFFLINE_MODULES = (
     "tests.test_activity_browser",
     "tests.test_activity_browser_queries",
     "tests.test_activity_monitor",
     "tests.test_activity_projection",
     "tests.test_activity_read_surface",
+    "tests.test_companion_geometry",
     "tests.test_delivery_invalidation",
     "tests.test_framework_capabilities",
+    "tests.test_framework_companion_restore",
     "tests.test_framework_conversation_metadata",
     "tests.test_framework_memory_replay",
+    "tests.test_framework_model_catalog",
+    "tests.test_framework_session_lifecycle",
+    "tests.test_framework_setup_ui",
+    "tests.test_mirally_speech",
     "tests.test_semantic_pipeline",
+    "tests.test_stdio_pipe",
+    "tests.test_window_menu",
 )
 
 
