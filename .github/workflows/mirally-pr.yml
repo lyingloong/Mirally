@@ -87,7 +87,11 @@ jobs:
       - name: Test Python product core
         run: |
           $tests = @(
+            'tests.test_activity_browser',
+            'tests.test_activity_browser_queries',
+            'tests.test_activity_monitor',
             'tests.test_activity_projection',
+            'tests.test_activity_read_surface',
             'tests.test_delivery_invalidation',
             'tests.test_desktop_surface',
             'tests.test_framework_activity_views',
@@ -107,6 +111,7 @@ jobs:
             'tests.test_framework_product',
             'tests.test_framework_recaps',
             'tests.test_framework_weixin_assistant_security',
+            'tests.test_framework_worker_protocol',
             'tests.test_framework_workers',
             'tests.test_memory_recall',
             'tests.test_memory_store',
@@ -120,6 +125,7 @@ jobs:
           $tests = @(
             'tests/test_test_dependencies.cjs',
             'tests/test_framework_native_bridge.mjs',
+            'tests/test_framework_browser_lifecycle.mjs',
             'tests/test_framework_ui_races.mjs',
             'tests/test_framework_model_onboarding_ui.mjs',
             'tests/test_framework_model_validation_ui.mjs',
@@ -136,6 +142,7 @@ jobs:
             'tests/test_framework_mobile.mjs',
             'tests/test_framework_mobile_ui.mjs',
             'tests/test_framework_weixin_channel.mjs',
+            'tests/test_framework_weixin_ui.mjs',
             'tests/test_framework_weixin_assistant_tools.mjs',
             'tests/test_framework_notebook_tools.mjs',
             'tests/test_framework_notebook_e2e.mjs',
@@ -165,6 +172,12 @@ jobs:
         with:
           python-version: '3.10'
 
+      # The source guard parses every .mjs/.cjs with node --check (README.md: Node 24+).
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
       - name: Select checks for the changed files
         id: scope
         run: python tools/check_ci_scope.py
@@ -172,7 +185,7 @@ jobs:
       - name: Test development workflow tooling
         run: python -m unittest discover -s tests/development -t . -v
 
-      - name: Check sources for conflict markers and Python syntax
+      - name: Check sources for conflict markers, Python and JavaScript syntax
         run: python tools/check_sources.py
 
       - name: Check documentation links
