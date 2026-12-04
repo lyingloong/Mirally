@@ -82,6 +82,28 @@ test('phone inbox keeps its cursor during polling and restarts when filtering un
   assert.equal(f.calls.at(-1).params.unread_only,true);
   assert.match(stringify(f.app.inboxView()),/旧未读/);
 });
+test('phone inbox marks proactive contact and reveals its reason using only the restricted inbox.list',async()=>{
+  const contact={delivery_id:'contact',kind:'initiative',title:'明天的安排',body:'明天下午有一段空档',reason:'你说过想把材料一次整理完',state:'read',updated_at:0};
+  const withdrawn={delivery_id:'withdrawn',kind:'initiative',title:'已撤回的联系',body:'',withdrawn:true,reason:'不应展示的依据',state:'read',updated_at:0};
+  const reminder={delivery_id:'reminder',kind:'commitment',title:'喝水',body:'喝水',state:'read',updated_at:0};
+  const f=mobile(async(method,params)=>{
+    assert.equal(method,'inbox.list');
+    if(params.before_delivery_id==='first-end')return{items:[contact,withdrawn],next_cursor:null};
+    return{items:[reminder],next_cursor:'first-end'};
+  });
+  f.app.view='inbox';f.app.token='phone';await f.app.refresh();
+  assert.doesNotMatch(stringify(f.app.inboxView()),/主动联系|为什么联系你/);
+  f.app.changeInboxPage('older');await settle();
+  const rendered=stringify(f.app.inboxView());
+  assert.equal((rendered.match(/主动联系/g)||[]).length,1);
+  assert.equal((rendered.match(/为什么联系你/g)||[]).length,1);
+  assert.match(rendered,/你说过想把材料一次整理完/);
+  assert.doesNotMatch(rendered,/不应展示的依据/);
+  assert.match(rendered,/已撤回的联系/);
+  // act() re-reads the retained cursor page, so paging and polling keep the type and reason.
+  assert.ok(f.calls.every(call=>call.method==='inbox.list'));
+  assert.equal(f.calls.at(-1).params.before_delivery_id,'first-end');
+});
 test('metadata mutations send captured owner version and support archive/restore',async()=>{
   const f=mobile(async method=>method==='conversation.list'?{conversations:[]}:{});f.app.currentConversation='c1';f.app.currentConversationMeta={conversation_id:'c1',metadata_version:7,title:'旧标题'};f.app.conversations=[{...f.app.currentConversationMeta}];
   f.app.patchConversation({archived:true});await settle();const call=f.calls.find(call=>call.method==='conversation.update');
