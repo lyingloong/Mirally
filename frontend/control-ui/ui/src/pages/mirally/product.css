@@ -26,6 +26,10 @@ textarea.settings-input.mirally-prose-input { font-family: var(--font-body); fon
 .mirally-message-item[data-unread="true"] h3::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-end: var(--space-2); margin-block-end: 2px; border-radius: 50%; background: var(--accent); }
 .mirally-message-item .mirally-product-actions { gap: var(--space-2); }
 .mirally-message-item .btn { min-height: var(--settings-control-height, 32px); }
+.mirally-message-reason { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.mirally-message-reason > summary { width: fit-content; color: var(--muted); font-size: var(--control-ui-text-sm); line-height: 1.5; cursor: pointer; border-radius: var(--radius-sm, 4px); }
+.mirally-message-reason > summary:hover { color: var(--text); }
+.mirally-message-reason > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mirally-model-connection-picker { width: 100%; gap: var(--space-2); }
 .mirally-model-connection-picker select { flex: 1 1 160px; width: auto; min-width: 0; }
 mirally-settings-page .settings-input:is([type="url"], [type="text"], [type="password"], textarea) { text-align: start; }
@@ -40,7 +44,7 @@ mirally-settings-page .settings-input:is([type="url"], [type="text"], [type="pas
   .mirally-model-connection-picker { justify-content: flex-start; }
 }
 @media (pointer: coarse) {
-  .mirally-product-check, .mirally-product-checkbox, .mirally-product-disclosure > summary { min-height: 44px; }
+  .mirally-product-check, .mirally-product-checkbox, .mirally-product-disclosure > summary, .mirally-message-reason > summary { min-height: 44px; }
 }
 .mirally-product-debug { max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mirally-product-memory .memory-page__panel { min-width: 0; }

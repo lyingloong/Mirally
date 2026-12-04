@@ -931,6 +931,25 @@ class FrameworkProductTests(unittest.TestCase):
                             self.call("inbox.list", unread_only=True)["items"]))
         self.assertEqual(self.call("initiative.acquire")["status"], "leased")
 
+    def test_inbox_projects_initiative_reason_but_reminders_and_withdrawals_keep_none(self):
+        self.call("settings.update", patch={"general_initiative_enabled": True})
+        self.call("preference.set", key="tone", value="brief")
+        self.call("initiative.offer", title="明天的安排", body="明天下午有一段空档", reason="你说过想把材料一次整理完",
+                  dedupe_key="reason-contact", expires_at_utc_ms=self.now + 1000,
+                  sources=[{"source_id": "preference:user/local:tone", "version": 1}])
+        self.call("commitment.create", title="喝水", due_at_utc_ms=self.now)
+        self.assertEqual(len(self.call("delivery.tick")["delivery_ids"]), 2)
+        by_kind = {item["kind"]: item for item in self.call("inbox.list")["items"]}
+        self.assertEqual(by_kind["initiative"]["reason"], "你说过想把材料一次整理完")
+        self.assertFalse(by_kind["initiative"]["withdrawn"])
+        self.assertNotIn("reason", by_kind["commitment"])
+        self.call("source.set", source_id="preference:user/local:tone", enabled=False)
+        withdrawn = {item["kind"]: item for item in self.call("inbox.list")["items"]}["initiative"]
+        self.assertTrue(withdrawn["withdrawn"])
+        self.assertEqual(withdrawn["title"], "已撤回的联系")
+        self.assertEqual(withdrawn["body"], "")
+        self.assertNotIn("reason", withdrawn)
+
     def test_inbox_rejects_invalid_pagination_parameters(self):
         for params in ({"unread_only": "true"}, {"limit": True}, {"limit": 201},
                        {"limit": 0}, {"before_delivery_id": "missing"}):
