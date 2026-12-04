@@ -6,6 +6,7 @@ import { DevelopmentStore, BusinessBusy, absolute, seedId } from './store.mjs';
 import * as worktrees from './worktrees.mjs';
 import * as pullRequests from './pr.mjs';
 import * as requirementReview from './requirement-review.mjs';
+import { scrubBrief } from './brief-repair.mjs';
 
 export async function stage(name, input) {
   try { return await executeStage(name, input); }
@@ -18,10 +19,21 @@ export async function stage(name, input) {
 }
 async function executeStage(name, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('DSH_WORKFLOW_INPUT must be a JSON object');
+  if (name === 'locks') {
+    const dataRoot = absolute(input.dataRoot, 'dataRoot');
+    const report = input.apply
+      ? await DevelopmentStore.repairLocks({ dataRoot, apply: true })
+      : await DevelopmentStore.repairLocks({ dataRoot, apply: false });
+    return result(report.locks.some(lock => lock.stale || String(lock.action ?? '').startsWith('takeover')) ? 'complete' : 'idle', { dataRoot, ...report });
+  }
   if (name === 'init') {
     const store = await DevelopmentStore.create(input);
     const created = await store.ensureBaselineSeeds();
     return result('complete', { ...rootEnvelope(store), version: store.config.version, baselineSeeds: created.length, maxMiningSeeds: store.config.maxMiningSeeds, staleClaimMs: store.config.staleClaimMs });
+  }
+  if (name === 'migrate') {
+    const migrated = await DevelopmentStore.migrate({ dataRoot: absolute(input.dataRoot, 'dataRoot'), apply: Boolean(input.apply) });
+    return result('complete', migrated);
   }
   if (['requirement', 'seed', 'claim', 'seed-batch', 'queue-check', 'status', 'recover-seeds', 'retire-seed', 'rearm-seed', 'intake-record'].includes(name)) {
     const store = await DevelopmentStore.open(absolute(input.dataRoot, 'dataRoot'));
@@ -84,13 +96,21 @@ async function executeStage(name, input) {
     }
     const items = await store.list();
     const seeds = await store.seedCounts();
-    return result('complete', { ...rootEnvelope(store), counts: items.reduce((counts, item) => { counts[item.status] = (counts[item.status] ?? 0) + 1; return counts; }, {}), pending: await store.pendingCount(), seeds, staleClaimMs: store.config.staleClaimMs });
+    const locks = await DevelopmentStore.lockStatus({ dataRoot: store.root });
+    return result('complete', { ...rootEnvelope(store), counts: items.reduce((counts, item) => { counts[item.status] = (counts[item.status] ?? 0) + 1; return counts; }, {}), pending: await store.pendingCount(), seeds, staleClaimMs: store.config.staleClaimMs, lockTtlMs: locks.ttlMs, locks: locks.locks });
   }
   if (name === 'record-proposal') {
     const ref = absolute(input.dataRef, 'seed dataRef');
     const store = await DevelopmentStore.open(path.dirname(path.dirname(ref)));
     if (store.seedRef(seedId(input.seedId)) !== ref) throw new Error('Seed ref/id mismatch');
-    const item = await store.proposeSeed({ seedId: input.seedId, claimId: input.claimId, proposal: input.proposal, reason: input.reason });
+    // A mined proposal is untrusted model output: coerce list fields instead of
+    // failing the packet, and treat an unusable proposal as no proposal so the
+    // seed returns to the rotation.
+    const raw = input.proposal && typeof input.proposal === 'object' ? input.proposal : null;
+    const proposal = raw && asText(raw.title) && asText(raw.summary)
+      ? { ...raw, why: asBullets(raw.why, 6), acceptance: asBullets(raw.acceptance, 8), risk: ['low', 'mid', 'high'].includes(raw.risk) ? raw.risk : 'mid' }
+      : null;
+    const item = await store.proposeSeed({ seedId: input.seedId, claimId: input.claimId, proposal, reason: input.reason });
     return item ? result('queued', store.envelope(item)) : result('idle', { dataRef: ref, cwd: store.config.repoRoot, label: 'No proposal; seed returned to the rotation', reason: input.reason ?? null });
   }
   if (name === 'pr-init') {
@@ -113,7 +133,29 @@ async function executeStage(name, input) {
   }
   if (name === 'check-requirement-issue') {
     const checked = await requirementReview.check(store, id, claimId);
-    return result(checked.outcome, store.envelope(checked.item, { github: checked.item.github ?? null, reason: checked.reason ?? null }));
+    return result(checked.outcome, store.envelope(checked.item, {
+      github: checked.item.github ?? null,
+      reason: checked.reason ?? null,
+      revision: checked.revision ?? checked.item.revision,
+      command: checked.command ?? null,
+      evidence: checked.evidence ?? [],
+    }));
+  }
+  if (name === 'requirement-intent-apply') {
+    const changed = await requirementReview.applyIntent(store, id, claimId, {
+      action: input.action,
+      commentId: input.commentId,
+      revision: input.revision,
+      summary: input.summary,
+      cited: input.cited,
+      error: input.error,
+      actor: input.actor,
+    });
+    return result(changed.outcome, store.envelope(changed.item, { github: changed.item.github ?? null }));
+  }
+  if (name === 'notify-requirement-revision') {
+    const changed = await requirementReview.notifyRevision(store, id, claimId);
+    return result(changed.outcome, store.envelope(changed.item, { github: changed.item.github ?? null }));
   }
   if (name === 'intake-apply') {
     const applied = await store.applyIntake(id, claimId, { requirement: input.requirement, seeds: input.seeds, reason: input.reason });
@@ -131,24 +173,88 @@ async function executeStage(name, input) {
     const item = await store.get(id);
     return result(store.config.integrationMode === 'pull-request' ? 'pr' : 'local', store.envelope(item));
   }
-  if (name === 'publish-pr' || name === 'ready-pr' || name === 'check-pr' || name === 'self-merge-pr') {
-    const action = name === 'publish-pr' ? pullRequests.publish : name === 'ready-pr' ? pullRequests.ready : name === 'self-merge-pr' ? pullRequests.selfMerge : pullRequests.check;
-    const changed = await action(store, id, claimId);
+  if (name === 'publish-pr' || name === 'ready-pr') {
+    const changed = await (name === 'publish-pr' ? pullRequests.publish : pullRequests.ready)(store, id, claimId);
     return result(changed.outcome, store.envelope(changed.item, { ...(changed.item.implementation ?? {}), pr: changed.item.pr ?? null, integration: changed.item.integration ?? null }));
+  }
+  if (name === 'pr-watch' || name === 'pr-merge') {
+    const changed = await (name === 'pr-watch' ? pullRequests.watch : pullRequests.merge)(store, id, claimId);
+    return result(changed.outcome, store.envelope(changed.item, {
+      ...(changed.item.implementation ?? {}),
+      pr: changed.item.pr ?? null,
+      feedback: changed.feedback ?? null,
+      reason: changed.reason ?? null,
+      ...(name === 'pr-watch' ? {
+        command: changed.command ?? null,
+        evidence: changed.evidence ?? [],
+        head: changed.head ?? changed.feedback?.head ?? null,
+        mergePolicy: store.config.mergePolicy,
+      } : {}),
+    }));
+  }
+  if (name === 'pr-intent-apply') {
+    const changed = await pullRequests.applyIntent(store, id, claimId, {
+      action: input.action,
+      commentId: input.commentId,
+      head: input.head,
+      summary: input.summary,
+      cited: input.cited,
+      error: input.error,
+      actor: input.actor,
+    });
+    return result(changed.outcome, store.envelope(changed.item, { pr: changed.item.pr ?? null, ...(changed.item.implementation ?? {}) }));
+  }
+  if (name === 'notify-pr-rework') {
+    const changed = await pullRequests.notifyRework(store, id, claimId);
+    return result(changed.outcome, store.envelope(changed.item, { pr: changed.item.pr ?? null }));
+  }
+  if (name === 'pr-request-changes') {
+    const changed = await pullRequests.requestChanges(store, id, claimId, { feedback: input.feedback ?? null, reason: input.reason ?? null });
+    return result('complete', store.envelope(changed.item, { pr: changed.item.pr ?? null }));
   }
   if (name === 'brief') {
     const item = await worktrees.mergeBrief(store, id, claimId);
     await pullRequests.updateBody(store, item);
     return result('complete', store.envelope(item, { brief: item.brief ?? null, pr: item.pr ?? null }));
   }
+  if (name === 'scrub-brief') {
+    // One-shot repair of a merge brief stored before the sanitizer rules existed;
+    // it never posts to GitHub, so republication stays with the normal stages.
+    const scrubbed = await scrubBrief(store, id, claimId);
+    return result('complete', store.envelope(scrubbed.item, { scrubbedFields: scrubbed.changed, scrubbedAt: scrubbed.item.brief?.scrubbedAt ?? null }));
+  }
   if (name === 'review-input') {
-    const item = await store.mutate(id, claimId, item => {
-      if (item.status !== 'reviewing' || item.implementation?.artifactRef !== input.artifactRef || item.implementation.commit !== input.commit) throw new Error('Review input must match current immutable implementation');
-    });
-    return result('complete', store.envelope(item, { ...item.implementation }));
+    let admitted = await store.admitReview(id, claimId, { artifactRef: input.artifactRef, commit: input.commit });
+    // A rework that finished before this packet ran makes the requested
+    // implementation stale. Review the current implementation instead of
+    // stranding the packet with an outcome the graph has no edge for.
+    if (admitted.outcome === 'superseded' && admitted.reason === 'current implementation differs' && admitted.item?.implementation) {
+      const current = admitted.item.implementation;
+      admitted = await store.admitReview(id, claimId, { artifactRef: current.artifactRef, commit: current.commit });
+    }
+    // An implementation that is already admitted is exactly what the reviewer
+    // needs; repeating the request is idempotent, not a failure.
+    const completed = admitted.outcome === 'admitted' || admitted.reason === 'already-admitted';
+    return result(completed ? 'complete' : admitted.outcome, store.envelope(admitted.item, {
+      ...(admitted.item.implementation ?? {}),
+      reviewRef: admitted.reviewRef ?? null,
+      reason: admitted.reason ?? null,
+      admission: admitted.item.reviewAdmission ?? null,
+    }));
   }
   if (name === 'record-review') {
-    const review = await worktrees.recordReview(store, id, claimId, input);
+    // Models sometimes return evidence as an array/object, or omit it. Keep the
+    // completed review instead of discarding it, and say plainly when the
+    // reviewer supplied no separate verification text.
+    const summary = asText(input.summary);
+    const verification = asText(input.verification);
+    if (!summary && !verification) throw new Error('Invalid review evidence');
+    const review = await worktrees.recordReview(store, id, claimId, {
+      ...input,
+      summary: summary || 'Review completed without a written summary.',
+      verification: verification || `The reviewer did not supply separate verification evidence; summary only:\n${summary}`,
+      reviewer: asText(input.reviewer, 200) || 'reviewer',
+    });
     return result(review.outcome, store.envelope(review.item, { artifactRef: review.artifactRef, commit: review.commit, reviewRef: review.reviewRef }));
   }
   if (name === 'merge-decision') {
@@ -167,6 +273,22 @@ async function executeStage(name, input) {
   throw new Error(`Unknown example stage: ${name}`);
 }
 function rootEnvelope(store) { return { dataRef: path.join(store.root, 'config.json'), cwd: store.config.repoRoot, label: 'Development queues', dataRoot: store.root }; }
+/** Model output is untrusted: accept a string, list or object and flatten it. */
+function asText(value, max = 20_000) {
+  if (typeof value === 'string') return value.trim().slice(0, max);
+  if (Array.isArray(value)) return value.map(entry => typeof entry === 'string' ? entry : JSON.stringify(entry)).join('\n').trim().slice(0, max);
+  if (value && typeof value === 'object') return JSON.stringify(value).slice(0, max);
+  return '';
+}
+/** List fields are arrays of short bullets; split common separators instead of failing. */
+function asBullets(value, limit) {
+  const rows = Array.isArray(value) ? value : (typeof value === 'string' ? value.split(/\r?\n|[；;]|(?:^|\s)[-*]\s+/) : []);
+  return rows
+    .map(entry => typeof entry === 'string' ? entry.trim() : (entry == null ? '' : JSON.stringify(entry)))
+    .filter(Boolean)
+    .map(entry => entry.slice(0, 300))
+    .slice(0, limit);
+}
 function positiveInteger(value, fallback, name) {
   const number = value ?? fallback;
   if (!Number.isInteger(number) || number < 1 || number > 100) throw new Error(`${name} must be 1..100`);

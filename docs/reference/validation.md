@@ -13,7 +13,7 @@
 
 ### GitHub Actions 检查范围
 
-[PR 工作流](../../.github/workflows/mirally-pr.yml)在 PR、`main` push 和手动运行时保留开发工具测试、源码与文档链接检查。只有改动完全属于[范围选择器](../../tools/check_ci_scope.py)列出的文档、开发工具和网站路径时，才跳过 Windows 产品依赖安装、内核/前端构建及产品测试；产品代码及依赖、产品或共享 CI 配置、选择器本身和未知路径仍运行原有完整离线子集（包含记忆测试）。检查名称保持不变，跳过的产品 job 显示 `skipped`。
+[PR 工作流](../../.github/workflows/mirally-pr.yml)在 PR、`main` push 和手动运行时保留开发工具测试、源码与文档链接检查。只有改动完全属于[范围选择器](../../tools/check_ci_scope.py)列出的文档、开发工具和网站路径时，才跳过 Windows 产品依赖安装、内核/前端构建及产品测试；产品代码及依赖、产品或共享 CI 配置、选择器本身和未知路径仍运行原有完整离线子集（包含记忆测试）。检查名称保持不变，跳过的产品 job 显示 `skipped`。轻量 `workflow-tooling` job 在源码守卫前用 `actions/setup-node@v4` 准备 Node.js 24：`tools/check_sources.py` 除冲突标记、Python 语法与空白外，还对全部仓库自有 `.mjs`/`.cjs` 逐个执行 `node --check`（仅解析，不执行、不解析 import、不装依赖）；`windows-core` 不重复该检查。
 
 `windows-core` 的 Python 子集是纯离线、秒级的产品核心回归保护，清单位于「Test Python product core」步骤的 `$tests`。新增纯离线测试模块默认在同一 PR 加入该子集，或显式注明为什么暂不入：没有被 CI 执行的回归保护合并后只靠人工重跑。清单按模块名唯一、字母序排列，追加时按“读取现有清单 → 去重 → 与目标模块取并集 → 字母序写回”执行，重复运行不产生重复条目；[`tests/development/test_ci_scope.py`](../../tests/development/test_ci_scope.py) 校验清单唯一、有序且对应测试文件存在。
 
@@ -58,6 +58,9 @@ node --test tests/test_*.mjs
 node --test kernel/dsh/packages/mirally/mirally-product/tests/*.test.mjs
 node --test kernel/dsh/packages/mirally/mirally-extensions/tests/*.test.mjs
 
+# 独立浏览器 Edge 本机验收（需本机 Edge，headless；不随 PR 自动执行）
+node --test tests/test_framework_browser_capabilities.mjs
+
 # 构建内核、启动真实 Host、回环模型与协议子进程
 .\.venv\Scripts\python.exe tools\verify_framework.py
 
@@ -65,11 +68,14 @@ node --test kernel/dsh/packages/mirally/mirally-extensions/tests/*.test.mjs
 npm --prefix frontend/control-ui run verify:source
 npm --prefix frontend/control-ui run build
 
+# 源码守卫：冲突标记、Python 语法、.mjs/.cjs 语法（node --check，需 Node 24+，见 README.md）与行尾空白
+.\.venv\Scripts\python.exe tools\check_sources.py
+
 # 文档相对链接与仓库内锚点
 .\\.venv\\Scripts\\python.exe tools\\check_docs_links.py
 ```
 
-`tools/verify_framework.py` 不访问外部 API；它验证会话、工具、停止、重启、Skill、脚本产物、MCP 协议、原生插件、微信回环和主动入箱等链路。浏览器验收使用本机 Edge，独立 `playwright-core` 包不下载浏览器；可通过 `MIRALLY_PLAYWRIGHT` 显式选择模块或路径。相对路径基于仓库根目录，与执行时工作目录无关。
+`tools/verify_framework.py` 不访问外部 API；它验证会话、工具、停止、重启、Skill、脚本产物、MCP 协议、原生插件、微信回环和主动入箱等链路。浏览器验收使用本机 Edge，独立 `playwright-core` 包不下载浏览器；可通过 `MIRALLY_PLAYWRIGHT` 显式选择模块或路径。相对路径基于仓库根目录，与执行时工作目录无关。独立浏览器读取的边界回归（正文按 `offset` 加 `text_version` 分页、文本/元素截断标记、同 URL 正文被改写后续读回到开头）在 `tests/test_framework_browser_lifecycle.mjs` 用假页面对象纯离线驱动，已入 PR Node 离线清单；`tests/test_framework_browser_capabilities.mjs` 覆盖本机长页面渲染后读取、续读与页面自行改写正文，需装有 Edge 的本机单独验收。
 
 完整 Python 套件依赖可写的临时目录；同一 `TEMP` 目录残留旧数据时，个别记忆/观察分页用例可能报与本改动无关的失败。重跑前换用新的可写临时目录（例如 `$env:TEMP` 指向仓库内 gitignored 的空目录）即可复现全绿；CI runner 使用真实 Temp，不需要此覆盖。
 
@@ -112,7 +118,7 @@ node tools/verify_framework_weixin_browser.mjs <隔离home/runtime.json>
 | 活动与记忆 | 采集器、真实 UIA/WGC/OCR fixture、知识投影、事件视图、历史浏览器、记忆召回与纠正 |
 | 扩展 | 纯说明 Skill、资源 Skill、脚本确认与指纹、MCP 全部接入面、可信插件启停 |
 | 桌面 | WebView2 原生裁剪、命中区域、最小化/托盘、伙伴交互、关闭与明确退出；真实窗口顺序运行 |
-| Windows 控件操作 | 在测试窗口用真实 UIA 检查编号、标注图、填值回读、按钮效果及失效目标。会话审批与来源用隔离测试验证 |
+| Windows 控件操作 | 在测试窗口用真实 UIA 检查编号、标注图、填值回读、按钮效果及失效目标；窗口列表只含 DWM 确认显示的窗口，cloaked 过滤、单窗口确认不了时的拒绝，以及「查询全部失败才报错、确认无可见窗口才正常为空」由离线用例覆盖，cloak 往返、拒绝文案与这两种列表结果在自建窗口实测。会话审批与来源用隔离测试验证 |
 | 前端 | 固定来源逐文件校验、正式构建、浏览器模块 import 检查、主要产品页面与窄屏 |
 
 最近一批完整记录集中在 2026-10-29 的微信、日历和定时能力；2026-10-31 的会话中心重构（移除工作 owner、通用后台作业、摘要）以对应提交的隔离测试和实际页面检查为准，本文不重复抄录每次数量。
