@@ -1016,6 +1016,42 @@ class FrameworkProductTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), previous)
         self.assertFalse((activity_path.parent / "observations.sqlite3").exists())
 
+    def test_context_read_degrades_unavailable_when_owner_databases_are_unreadable(self):
+        self.call("preference.set", key="tone", value="brief")
+        self.call("settings.update", patch={"memory_enabled": True, "activity_enabled": True})
+        memory_path = self.home / "memory" / "memory.sqlite3"
+        activity_path = self.home / "data" / "activity" / "knowledge.sqlite3"
+        memory_path.parent.mkdir(parents=True)
+        # A future user_version is a real newer writer, not a first schema still
+        # committing, so the reader surfaces it as a gap instead of swallowing it.
+        with contextlib.closing(sqlite3.connect(str(memory_path))) as db:
+            db.execute("PRAGMA user_version=999")
+        activity_path.parent.mkdir(parents=True)
+        activity_path.write_bytes(b"definitely not a sqlite database")
+        hashes = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in (memory_path, activity_path)}
+        # context.read runs before every model call, so an owner read failure
+        # must degrade to bounded gaps; throwing would fail the whole message.
+        context = self.call("context.read", query="tone")
+        self.assertEqual(context["memory"]["status"], "unavailable")
+        self.assertEqual(context["activity"]["status"], "unavailable")
+        self.assertEqual(sorted(context["gaps"]), ["activity: DatabaseError", "memory: RuntimeError"])
+        self.assertEqual([preference["key"] for preference in context["preferences"]], ["tone"])
+        for path, previous in hashes.items():
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), previous)
+        self.assertFalse((activity_path.parent / "observations.sqlite3").exists())
+
+    def test_context_read_distinguishes_not_ready_from_unreadable_owners(self):
+        self.call("settings.update", patch={"memory_enabled": True, "activity_enabled": True})
+        context = self.call("context.read", query="never recorded")
+        self.assertEqual(context["memory"]["status"], "not_ready")
+        self.assertEqual(context["activity"]["status"], "not_ready")
+        self.assertEqual(context["gaps"], [])
+        self.assertFalse((self.home / "memory" / "memory.sqlite3").exists())
+        self.assertFalse((self.home / "data" / "activity" / "knowledge.sqlite3").exists())
+        self.assertFalse((self.home / "data" / "activity" / "observations.sqlite3").exists())
+        # A read never establishes an owner database or starts the collector.
+        self.assertFalse((self.home / "data" / "activity").exists())
+
     def test_failed_memory_correction_keeps_durable_source_fence(self):
         self.conversation()
         identity = self.call("memory.correct", content="old")["memory"]["id"]
