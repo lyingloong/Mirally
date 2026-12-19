@@ -171,8 +171,8 @@ class ActivityTextFocusTests(unittest.TestCase):
         source = WindowsUIASource()
         source.available = True
         process = Mock(returncode=0)
-        process.communicate.return_value = (json.dumps({"status": "ok", "focus_status": "focus_ambiguous"}), None)
-        with patch("mirally.platform.activity.uia_structure.subprocess.Popen", return_value=process):
+        process.communicate.return_value = (json.dumps({"status": "ok", "focus_status": "focus_ambiguous"}).encode("utf-8"), None)
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=process):
             result = source.inspect(1, include_content=True)
         self.assertEqual(result.focus_status, "focus_ambiguous")
         self.assertEqual(result.as_dict()["focus_status"], "focus_ambiguous")

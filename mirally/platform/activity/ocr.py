@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
+
+from .worker_call import call_worker
 
 
 def _normalized_worker_reasons(status: str, data: dict, returncode: int) -> Tuple[str, ...]:
@@ -131,63 +129,28 @@ class WindowsNativeOCRSource:
         ]
         for language in languages:
             command.extend(("--language", str(language)))
-        started = time.monotonic()
-        startupinfo = None
-        creationflags = 0
-        if sys.platform == "win32":
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = 0
+        call = call_worker(command, timeout_ms)
+        if call.kind == "timeout":
+            return OCRResult("timeout", duration_ms=call.duration_ms, missing_reasons=("worker_deadline",))
+        if call.kind == "start_failure":
+            return OCRResult("error", duration_ms=call.duration_ms,
+                             missing_reasons=("spawn_error", call.error_type))
+        if call.kind != "ok":
+            reason = ("worker_output_encoding" if call.output_encoding_error
+                      else "worker_exit" if call.kind == "exit" else "invalid_worker_output")
+            return OCRResult("error", duration_ms=call.duration_ms, missing_reasons=(reason,))
+        data = call.payload
         try:
-            completed = subprocess.run(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=max(0.1, float(timeout_ms) / 1000.0),
-                check=False,
-                creationflags=creationflags,
-                startupinfo=startupinfo,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-            )
-        except subprocess.TimeoutExpired:
+            status = str(data.get("status") or "error")
+            reasons = _normalized_worker_reasons(status, data, 0)
             return OCRResult(
-                "timeout",
-                duration_ms=(time.monotonic() - started) * 1000,
-                missing_reasons=("worker_deadline",),
+                status,
+                text=str(data.get("text") or "") if status == "ok" else "",
+                lines=tuple(data.get("lines") or ()) if status == "ok" else (),
+                engine=str(data.get("engine") or "windows.native"),
+                language=data.get("language"),
+                duration_ms=float(data.get("duration_ms", call.duration_ms)),
+                missing_reasons=reasons,
             )
-        except OSError as error:
-            return OCRResult(
-                "error",
-                duration_ms=(time.monotonic() - started) * 1000,
-                missing_reasons=("spawn_error", type(error).__name__),
-            )
-        try:
-            data = json.loads((completed.stdout or "").strip() or "{}")
-        except ValueError:
-            return OCRResult(
-                "error",
-                duration_ms=(time.monotonic() - started) * 1000,
-                missing_reasons=("invalid_worker_output",),
-            )
-        if not isinstance(data, dict):
-            return OCRResult("error", missing_reasons=("invalid_worker_output",))
-        if completed.returncode:
-            reason = "worker_output_encoding" if "UnicodeEncodeError" in (completed.stderr or "") else "worker_exit"
-            return OCRResult("error", duration_ms=(time.monotonic() - started) * 1000,
-                             missing_reasons=(reason,))
-        status = str(data.get("status") or "error")
-        reasons = _normalized_worker_reasons(status, data, completed.returncode)
-        return OCRResult(
-            status,
-            text=str(data.get("text") or ""),
-            lines=tuple(data.get("lines") or ()),
-            engine=str(data.get("engine") or "windows.native"),
-            language=data.get("language"),
-            duration_ms=float(data.get("duration_ms", (time.monotonic() - started) * 1000)),
-            missing_reasons=reasons,
-        )
+        except (TypeError, ValueError, AttributeError):
+            return OCRResult("error", duration_ms=call.duration_ms, missing_reasons=("invalid_worker_output",))
