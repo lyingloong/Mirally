@@ -157,6 +157,32 @@ test('overlapping refreshes honor the latest epoch, including loading and failur
   assert.equal(state(f.page),previous);assert.equal(f.page.failure,'');assert.equal(f.page.failureDetail,'');
 });
 
+test('initiative rows show their type and stored reason while reminders and withdrawals keep the plain row',async()=>{
+  const contact={delivery_id:'contact',kind:'initiative',title:'明天的安排',body:'明天下午有一段空档',reason:'你说过想把材料一次整理完',state:'read',updated_at:0};
+  const withdrawn={delivery_id:'withdrawn',kind:'initiative',title:'已撤回的联系',body:'',withdrawn:true,reason:'不应展示的依据',state:'read',updated_at:0};
+  const reminder={delivery_id:'reminder',kind:'commitment',title:'喝水',body:'喝水',state:'read',updated_at:0};
+  const f=fixture();
+  f.handle(async(method,params)=>{
+    if(method!=='inbox.list')return response(method,params,snapshot());
+    if(params.before_delivery_id==='first-end')return {items:[contact,withdrawn],next_cursor:null};
+    return {items:[reminder],next_cursor:'first-end'};
+  });
+  await f.page.refresh();
+  assert.doesNotMatch(stringify(f.page.render()),/主动联系|为什么联系你/);
+  f.page.changeInboxPage('older');await tick();
+  const rendered=stringify(f.page.render());
+  assert.equal((rendered.match(/主动联系/g)||[]).length,1);
+  assert.equal((rendered.match(/为什么联系你/g)||[]).length,1);
+  assert.match(rendered,/你说过想把材料一次整理完/);
+  assert.doesNotMatch(rendered,/不应展示的依据/);
+  assert.match(rendered,/已撤回的联系/);
+  // Staying on the older page and refreshing re-reads the same projection; the
+  // type and reason come from the server row, so they survive the refresh.
+  await f.page.refresh();
+  assert.match(stringify(f.page.render()),/主动联系/);
+  assert.match(stringify(f.page.render()),/你说过想把材料一次整理完/);
+});
+
 test('retry, page change and unrelated mutations clear expired refresh diagnostics',async()=>{
   const f=fixture();await f.page.refresh();
   async function fail(){const pending=f.pending(),refresh=f.page.refresh();pending.reject('old refresh transport error');await refresh;}

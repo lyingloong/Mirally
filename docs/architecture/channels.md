@@ -1,6 +1,6 @@
 # 消息渠道：微信、语音与手机
 
-更新：2026-10-31，Asia/Shanghai。状态：现行。相关实现：`mirally/framework/channels.py`、`kernel/dsh/packages/mirally/mirally-product/src/channels/`、`src/mobile.mjs`、`speech-service.mjs`。
+更新：2026-12-04，Asia/Shanghai。状态：现行。相关实现：`mirally/framework/channels.py`、`kernel/dsh/packages/mirally/mirally-product/src/channels/`、`src/mobile.mjs`、`speech-service.mjs`。
 
 微信是默认的手机入口，不需要自建云服务器或公网端口。手机网页是可选扩展，与微信共用同一产品状态和 DSH 会话。两种渠道都不复制聊天历史，也不另建模型路由。
 
@@ -78,7 +78,8 @@
 
 ## 当前未覆盖
 
-- QQ 机器人、企业微信、公众号等渠道未接入；公共协议存在不代表账号已获准使用。
+- QQ 未接入。官方有两条候选路线：自建 Bot API，或官方 `@tencent-connect/dsh-qqbot` 插件——后者扫码拿到的是机器人 AppID/AppSecret 而非本人身份，插件自起独立 Agent/Session、绑定页依赖 DSH 客户端席位、默认访问为 open，与 Mirally 的渠道与会话归属不同，兼容矩阵也未覆盖本仓内核。评估记录见 [PN-0100、PN-0101](../product/product-notes.md)。
+- 企业微信、公众号等渠道未接入；公共协议存在不代表账号已获准使用。
 - 微信语音回复、完整媒体兼容、跨设备推送和长期主动投递未验收。
 - 实时进入微信聊天界面等事件不可用，不能据此可靠提示“用户已打开聊天”。
 - 平台授权名称、账号资格和客户端展示由腾讯控制，不能由 Mirally 单方面修改。
