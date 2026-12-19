@@ -75,7 +75,7 @@ npm --prefix frontend/control-ui run build
 .\\.venv\\Scripts\\python.exe tools\\check_docs_links.py
 ```
 
-`tools/verify_framework.py` 不访问外部 API；它验证会话、工具、停止、重启、Skill、脚本产物、MCP 协议、原生插件、微信回环和主动入箱等链路。浏览器验收使用本机 Edge，独立 `playwright-core` 包不下载浏览器；可通过 `MIRALLY_PLAYWRIGHT` 显式选择模块或路径。相对路径基于仓库根目录，与执行时工作目录无关。独立浏览器读取的边界回归（正文按 `offset` 加 `text_version` 分页、文本/元素截断标记、同 URL 正文被改写后续读回到开头）在 `tests/test_framework_browser_lifecycle.mjs` 用假页面对象纯离线驱动，已入 PR Node 离线清单；`tests/test_framework_browser_capabilities.mjs` 覆盖本机长页面渲染后读取、续读与页面自行改写正文，需装有 Edge 的本机单独验收。
+`tools/verify_framework.py` 不访问外部 API；它验证会话、工具、停止、重启、Skill、脚本产物、MCP 协议、原生插件、微信回环和主动入箱等链路。浏览器验收使用本机 Edge，独立 `playwright-core` 包不下载浏览器；可通过 `MIRALLY_PLAYWRIGHT` 显式选择模块或路径。相对路径基于仓库根目录，与执行时工作目录无关。独立浏览器读取的边界回归（正文按 `offset` 加 `text_version` 分页、文本/元素截断标记、同 URL 正文被改写后续读回到开头）与点击、填写的确认前目标解析（唯一匹配给出可读标识、无匹配、多匹配、非法 selector、无已打开页面、非法地址）在 `tests/test_framework_browser_lifecycle.mjs` 用假页面对象纯离线驱动，已入 PR Node 离线清单；`tests/test_framework_browser_capabilities.mjs` 覆盖本机长页面渲染后读取、续读与页面自行改写正文，并核对真实确认详情里的目标标识与确认前失败提示，需装有 Edge 的本机单独验收。
 
 完整 Python 套件依赖可写的临时目录；同一 `TEMP` 目录残留旧数据时，个别记忆/观察分页用例可能报与本改动无关的失败。重跑前换用新的可写临时目录（例如 `$env:TEMP` 指向仓库内 gitignored 的空目录）即可复现全绿；CI runner 使用真实 Temp，不需要此覆盖。
 
