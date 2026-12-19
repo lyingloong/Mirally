@@ -11,6 +11,11 @@ import {WeixinLifecycle} from './weixin-lifecycle.mjs';
 
 const MAX_AGE = 10 * 60_000;
 const LOGIN_TTL = 5 * 60_000;
+const PUMP_ERROR_CODES = new Set([
+  'INVALID_REQUEST', 'METHOD_NOT_FOUND', 'INVALID_PARAMS', 'CONFLICT', 'NOT_FOUND', 'FORBIDDEN',
+  'SCHEMA_VERSION', 'CHANNEL_UNCONFIGURED', 'CHANNEL_DISABLED', 'CHANNEL_QUEUE_FULL',
+  'CREDENTIAL_UNAVAILABLE', 'INTERNAL_ERROR', 'product_error', 'weixin_scope_revoked',
+]);
 /**
  * Every prompt delivered to WeChat lives here: one entry answers "what happened"
  * and "what can I do next" for exactly one trigger. Tests import these constants
@@ -858,17 +863,14 @@ export class WeixinChannel {
 
   /**
    * Queue-side pump failures are swallowed by every fire-and-forget caller, so
-   * write one bounded host.log line naming the failing stage, the error code and
-   * a single-line truncated message — never the delivery body, a credential or a
-   * path. The 1s retry re-runs the same fault, so log a given failure once; a
+   * write one bounded host.log line naming the failing stage and known error
+   * category. The 1s retry re-runs the same fault, so log a given failure once; a
    * pump that completes re-arms it so the next failure surfaces again.
    */
   logPumpFailure(error) {
     const stage = this.pumpStage || 'dispatch';
-    const code = typeof error?.code === 'string' ? error.code : 'error';
-    const message = String(error?.message ?? error ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
-    const line = `Weixin outbox pump: stage=${stage} code=${code}${message ? ` message=${message}` : ''}`;
-    const diagnostic = line.length > 400 ? `${line.slice(0, 397)}…` : line;
+    const code = PUMP_ERROR_CODES.has(error?.code) ? error.code : 'error';
+    const diagnostic = `Weixin outbox pump: stage=${stage} code=${code}`;
     if (diagnostic === this.pumpFailure) return;
     this.pumpFailure = diagnostic;
     this.product?.ctx?.logger?.warn?.(diagnostic);

@@ -931,6 +931,25 @@ class FrameworkProductTests(unittest.TestCase):
                             self.call("inbox.list", unread_only=True)["items"]))
         self.assertEqual(self.call("initiative.acquire")["status"], "leased")
 
+    def test_inbox_projects_initiative_reason_but_reminders_and_withdrawals_keep_none(self):
+        self.call("settings.update", patch={"general_initiative_enabled": True})
+        self.call("preference.set", key="tone", value="brief")
+        self.call("initiative.offer", title="明天的安排", body="明天下午有一段空档", reason="你说过想把材料一次整理完",
+                  dedupe_key="reason-contact", expires_at_utc_ms=self.now + 1000,
+                  sources=[{"source_id": "preference:user/local:tone", "version": 1}])
+        self.call("commitment.create", title="喝水", due_at_utc_ms=self.now)
+        self.assertEqual(len(self.call("delivery.tick")["delivery_ids"]), 2)
+        by_kind = {item["kind"]: item for item in self.call("inbox.list")["items"]}
+        self.assertEqual(by_kind["initiative"]["reason"], "你说过想把材料一次整理完")
+        self.assertFalse(by_kind["initiative"]["withdrawn"])
+        self.assertNotIn("reason", by_kind["commitment"])
+        self.call("source.set", source_id="preference:user/local:tone", enabled=False)
+        withdrawn = {item["kind"]: item for item in self.call("inbox.list")["items"]}["initiative"]
+        self.assertTrue(withdrawn["withdrawn"])
+        self.assertEqual(withdrawn["title"], "已撤回的联系")
+        self.assertEqual(withdrawn["body"], "")
+        self.assertNotIn("reason", withdrawn)
+
     def test_inbox_rejects_invalid_pagination_parameters(self):
         for params in ({"unread_only": "true"}, {"limit": True}, {"limit": 201},
                        {"limit": 0}, {"before_delivery_id": "missing"}):
@@ -1015,6 +1034,42 @@ class FrameworkProductTests(unittest.TestCase):
         for path, previous in hashes.items():
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), previous)
         self.assertFalse((activity_path.parent / "observations.sqlite3").exists())
+
+    def test_context_read_degrades_unavailable_when_owner_databases_are_unreadable(self):
+        self.call("preference.set", key="tone", value="brief")
+        self.call("settings.update", patch={"memory_enabled": True, "activity_enabled": True})
+        memory_path = self.home / "memory" / "memory.sqlite3"
+        activity_path = self.home / "data" / "activity" / "knowledge.sqlite3"
+        memory_path.parent.mkdir(parents=True)
+        # A future user_version is a real newer writer, not a first schema still
+        # committing, so the reader surfaces it as a gap instead of swallowing it.
+        with contextlib.closing(sqlite3.connect(str(memory_path))) as db:
+            db.execute("PRAGMA user_version=999")
+        activity_path.parent.mkdir(parents=True)
+        activity_path.write_bytes(b"definitely not a sqlite database")
+        hashes = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in (memory_path, activity_path)}
+        # context.read runs before every model call, so an owner read failure
+        # must degrade to bounded gaps; throwing would fail the whole message.
+        context = self.call("context.read", query="tone")
+        self.assertEqual(context["memory"]["status"], "unavailable")
+        self.assertEqual(context["activity"]["status"], "unavailable")
+        self.assertEqual(sorted(context["gaps"]), ["activity: DatabaseError", "memory: RuntimeError"])
+        self.assertEqual([preference["key"] for preference in context["preferences"]], ["tone"])
+        for path, previous in hashes.items():
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), previous)
+        self.assertFalse((activity_path.parent / "observations.sqlite3").exists())
+
+    def test_context_read_distinguishes_not_ready_from_unreadable_owners(self):
+        self.call("settings.update", patch={"memory_enabled": True, "activity_enabled": True})
+        context = self.call("context.read", query="never recorded")
+        self.assertEqual(context["memory"]["status"], "not_ready")
+        self.assertEqual(context["activity"]["status"], "not_ready")
+        self.assertEqual(context["gaps"], [])
+        self.assertFalse((self.home / "memory" / "memory.sqlite3").exists())
+        self.assertFalse((self.home / "data" / "activity" / "knowledge.sqlite3").exists())
+        self.assertFalse((self.home / "data" / "activity" / "observations.sqlite3").exists())
+        # A read never establishes an owner database or starts the collector.
+        self.assertFalse((self.home / "data" / "activity").exists())
 
     def test_failed_memory_correction_keeps_durable_source_fence(self):
         self.conversation()

@@ -820,9 +820,8 @@ test('Weixin outbox pump failure logs one bounded diagnostic and re-arms after a
   const f = fixture(t);
   // A queue-side fault whose message carries a newline, the delivery body, an
   // absolute path and a credential: none of those may reach host.log.
-  const body = '投递正文' + '机密投递内容 '.repeat(60);
   const error = Object.assign(
-    Error(`sidecar outbox drain failed\n${'retrying pending batch. '.repeat(20)}${body}\nC:\\Users\\lazeloong\\private-bot-token`),
+    Error('投递正文 private-fixture-token\nC:\\fixture\\private.txt'),
     {code: 'INTERNAL_ERROR'});
   let failOutbox = true;
   const rpc = f.product.rpc;
@@ -838,18 +837,23 @@ test('Weixin outbox pump failure logs one bounded diagnostic and re-arms after a
   assert.ok(line.length <= 400, `diagnostic must stay bounded (got ${line.length} chars)`);
   assert.match(line, /^Weixin outbox pump: stage=outbox\b/);
   assert.match(line, /\bINTERNAL_ERROR\b/);
+  assert.equal(line, 'Weixin outbox pump: stage=outbox code=INTERNAL_ERROR');
   assert.ok(!line.includes('投递正文'), 'diagnostic must not carry the delivery body');
-  assert.ok(!line.includes('private-bot-token'), 'diagnostic must not carry a credential');
+  assert.ok(!line.includes('private-fixture-token'), 'diagnostic must not carry a credential');
   assert.ok(!line.includes('C:\\'), 'diagnostic must not carry an absolute path');
   // The same consecutive failure is logged once, despite the 1s retry re-running it.
   await assert.rejects(f.channel.pump(), {code: 'INTERNAL_ERROR'});
   assert.equal(f.warnings.length, 1);
+  error.code = 'private-fixture-token';
+  await assert.rejects(f.channel.pump(), {code: 'private-fixture-token'});
+  assert.equal(f.warnings[1], 'Weixin outbox pump: stage=outbox code=error');
+  error.code = 'INTERNAL_ERROR';
   // A pump that completes re-arms the diagnostic so the next failure surfaces again.
   failOutbox = false;
   await f.channel.pump();
   failOutbox = true;
   await assert.rejects(f.channel.pump(), {code: 'INTERNAL_ERROR'});
-  assert.equal(f.warnings.length, 2);
+  assert.equal(f.warnings.length, 3);
 });
 
 test('Weixin outbox pump failure is logged without masquerading as a transport disconnect', async t => {
@@ -866,4 +870,3 @@ test('Weixin outbox pump failure is logged without masquerading as a transport d
   assert.match(f.warnings[0], /^Weixin outbox pump: stage=outbox\b/);
   assert.doesNotMatch((await f.channel.status()).last_error ?? '', /微信暂时断开，正在重新连接。/);
 });
-
