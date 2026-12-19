@@ -10,10 +10,9 @@ const identity = value => { if (!/^[a-f0-9-]{36}$/.test(value ?? '')) throw new 
 
 // `mirally/framework/materials.py` marks a failure no document parser reported and still answers with a material note.
 // The marker names that failure, so it is what the product log keeps: parser noise such as a pypdf warning stays out.
-const PARSE_DIAGNOSTIC = /^mirally material parse unexpected:\s*(.+)$/;
+const PARSE_DIAGNOSTIC = /^mirally material parse unexpected: (RuntimeError|TypeError|LookupError|OSError|AttributeError|ArithmeticError|MemoryError|AssertionError|UnexpectedError)$/;
 const MAX_DIAGNOSTIC_REPORTS = 3;  // one material is one worker call, so more lines than these mean a runaway worker.
-const MAX_DIAGNOSTIC_CHARS = 300;  // the worker already bounds its own message shorter than this.
-const MAX_DIAGNOSTIC_LINE_CHARS = 1_024;  // a worker that never ends a line is still read where its fields begin.
+const MAX_DIAGNOSTIC_LINE_CHARS = 1_024;
 
 /**
  * Picks the worker's unexpected-failure reports out of its stderr, so neither a chatty parser nor a
@@ -21,16 +20,22 @@ const MAX_DIAGNOSTIC_LINE_CHARS = 1_024;  // a worker that never ends a line is 
  */
 function collectParseDiagnostics(report) {
   const decoder = new TextDecoder('utf8');
-  let pending = '', reports = 0, closed = false;
+  let pending = '', reports = 0, closed = false, discarding = false;
   const emit = line => {
     if (reports >= MAX_DIAGNOSTIC_REPORTS) return;
     const marked = PARSE_DIAGNOSTIC.exec(line);
     if (!marked) return;
     reports += 1;
-    report(marked[1].trim().slice(0, MAX_DIAGNOSTIC_CHARS));
+    report(marked[1]);
   };
   const take = text => {
     if (reports >= MAX_DIAGNOSTIC_REPORTS) { pending = ''; return; }
+    if (discarding) {
+      const newline = text.indexOf('\n');
+      if (newline < 0) return;
+      text = text.slice(newline + 1);
+      discarding = false;
+    }
     pending += text;
     let start = 0;
     for (;;) {
@@ -40,8 +45,7 @@ function collectParseDiagnostics(report) {
       start = newline + 1;
     }
     pending = pending.slice(start);
-    // The kept fields begin the line, so an unterminated over-long line is read as far as it is kept.
-    if (pending.length > MAX_DIAGNOSTIC_LINE_CHARS) { emit(pending.slice(0, MAX_DIAGNOSTIC_LINE_CHARS)); pending = ''; }
+    if (pending.length > MAX_DIAGNOSTIC_LINE_CHARS) { pending = ''; discarding = true; }
   };
   return {
     push: chunk => { if (!closed) take(decoder.decode(chunk, {stream: true})); },
@@ -79,13 +83,13 @@ export class ProductMaterials {
       const child = spawn(this.product.config.python, ['-m', 'mirally.framework.materials'], {cwd: this.product.root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: {...process.env, PYTHONUTF8: '1'}});
       const chunks = []; let count = 0; const timer = setTimeout(() => { child.kill(); reject(new Error('Material extraction timed out')); }, 20_000);
       child.stdout.on('data', chunk => { count += chunk.length; if (count > 1_000_000) child.kill(); else chunks.push(chunk); });
-      const diagnostics = collectParseDiagnostics(detail => this.reportParseFailure(name, detail));
+      const diagnostics = collectParseDiagnostics(category => this.reportParseFailure(category));
       child.stderr.on('data', chunk => diagnostics.push(chunk)); child.on('error', error => { clearTimeout(timer); reject(error); }); child.on('close', code => { clearTimeout(timer); diagnostics.end(); if (code !== 0 || count > 1_000_000) reject(new Error('Material extraction failed')); else { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (error) { reject(error); } } });
       child.stdin.end(JSON.stringify({name, data}));
     });
   }
-  /** Names the failure the worker could not blame on the bytes, beside the material it was asked about. */
-  reportParseFailure(name, detail) { this.product.ctx?.logger?.warn?.(`Material parse: ${name}: ${detail}`); }
+  /** Records the fixed failure category reported by the parser worker. */
+  reportParseFailure(category) { this.product.ctx?.logger?.warn?.(`Material parse: unexpected ${category}`); }
   async content(ids, conversationId) {
     if (!Array.isArray(ids) || ids.length > 12) throw new Error('At most 12 explicit materials can accompany one message');
     const blocks = [];

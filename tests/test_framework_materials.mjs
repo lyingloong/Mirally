@@ -185,7 +185,7 @@ test('an unexpected parser failure stays findable by the host while the user kee
   assert.equal(record.status, 'error'); assert.equal(record.readingState, 'error');
   assert.match(record.note, /^材料解析失败（.+），请换用文本或图片。$/);
   assert.equal(logs.length, 1);
-  assert.match(logs[0], /^Material parse: 加密方案\.docx: \w*Error: /);
+  assert.equal(logs[0], 'Material parse: unexpected RuntimeError');
   assert.ok(logs[0].length < 400, `log line was ${logs[0].length} characters`);
   // Damage a parser does report is material state, not a product fault to hunt down, so it stays out of the log.
   const damaged = await f.materials.upload({conversation_id: 'one', name: '坏文档.docx', media_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: b64(Buffer.from('PK\x03\x04 not a real zip'))});
@@ -204,13 +204,18 @@ test('the host bounds what it records from a flooding or unterminated extractor 
   await writeFile(join(worker, 'mirally', 'framework', 'materials.py'),
     'import sys\n' +
     "print('noise ' * 4000, file=sys.stderr)\n" +
-    "for _ in range(2): print('mirally material parse unexpected: RuntimeError: ' + '诊断' * 4000, file=sys.stderr)\n" +
-    "sys.stderr.write('mirally material parse unexpected: LookupError: unterminated tail')\n" +
+    "print('mirally material parse unexpected: RuntimeError: private fixture', file=sys.stderr)\n" +
+    "print('mirally material parse unexpected: ' + '诊断' * 4000, file=sys.stderr)\n" +
+    "print('mirally material parse unexpected: RuntimeError', file=sys.stderr)\n" +
+    "print('mirally material parse unexpected: TypeError', file=sys.stderr)\n" +
+    "sys.stderr.write('mirally material parse unexpected: LookupError')\n" +
     'sys.stderr.flush()\n' +
     'print(\'{"status":"ready","text":"ok"}\')\n', 'utf8');
   const record = await new ProductMaterials({...f.product, root: worker}).upload({conversation_id: 'one', name: '长日志.txt', data: b64('material')});
   assert.equal(record.status, 'ready'); assert.equal(record.note, undefined);
-  assert.equal(logs.length, 3);
-  assert.ok(logs.every(line => line.length < 400), `log lines were ${logs.map(line => line.length).join(',')}`);
-  assert.match(logs[2], /LookupError: unterminated tail$/);
+  assert.deepEqual(logs, [
+    'Material parse: unexpected RuntimeError',
+    'Material parse: unexpected TypeError',
+    'Material parse: unexpected LookupError',
+  ]);
 });

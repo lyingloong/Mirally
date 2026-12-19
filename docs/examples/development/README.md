@@ -4,6 +4,8 @@
 >
 > **2026-11-24 迁移**：业务 store 已从 v3 迁到 v4（decision-first 字段 + GitHub merge policy）。PR 合并不再使用看板 `merge-human`/`self-merge-human`：reviewer 通过后 `pr-watch` 轮询 GitHub 的 `[verdict=pass|revise]` 评论、正式 review、未 resolve thread、CI 和 `@workflow merge` 意图；阻塞则 `pr-request-changes` 返修，满足条件后 `pr-merge` 用 merge commit 合并。PR/issue 采用 decision-first 模板，完整证据在 `<details>`。
 
+> **2026-11-25 自然语言决策**：需求 issue 和 PR 都支持授权协作者的 `@workflow <自然语言>` 命令，由低思考 intent agent 解释为 approve/revise/stop/clarify（issue）或 merge/revise/stop/clarify（PR）。Codex 等评论只作为引用证据，不是指令；revise 会生成引用评论 id 的 brief，改完后只通知一次“请检查”并附 resolved/unresolved 映射。精确命令仍是 fallback；模糊语句回 clarify。
+
 ## 组件
 
 | 文件 | 职责 |
@@ -109,9 +111,11 @@ Codex/评审评论必须包含机器可读的 `[verdict=pass]` 或 `[verdict=rev
 
 **授权操作者的 `@workflow` 命令最高优先级**：`@workflow merge`、`@workflow 返修`、`@workflow stop` 覆盖 Codex 判决、未解决 thread 和 CI 结论；`pr-merge` 仍会受 GitHub 分支保护/required checks 约束，失败时如实报错。带 `[role=codex]` 的评论里的 `@workflow` 命令不生效，避免 Codex 误触发。
 
+GitHub 临时错误（5xx、连接失败、超时、rate limit）由更新的 `github.mjs`/`pr.mjs` 分类并做有界 backoff，`pr-watch` 返回 waiting 交给 `pr-gate` 重试，不再直接生成 failed token；鉴权/scope/404/冲突等永久错误仍明确失败。
+
 ## PR 契约现状
 
-`pr-init` 以 `manualGate:true` 运行：硬性要求是 `gh` 认证、仓库访问、允许 merge commit、`workflow:merge-ready` 标签、PR template 状态块和三个需求审批标签；branch protection/required checks 是警告。仓库 CI 只在 PR 到 `main` 时触发，集成分支 PR 没有 GitHub 检查；合并必须用 **merge commit**，squash/rebase 会让 `check-pr` 明确报错。
+`pr-init` 以 `manualGate:true` 运行：硬性要求是 `gh` 认证、仓库访问、允许 merge commit、`workflow:merge-ready` 标签、PR template 状态块和三个需求审批标签；branch protection/required checks 是警告。仓库 CI 只在 PR 到 `main` 时触发，集成分支 PR 没有 GitHub 检查。**外部 merge 不受本工作流约束**：外部用 merge commit、squash 或 rebase 合入都可以；`check-pr` 会验证 GitHub 的 `mergeCommit` 或已审 commit 是否在 base 中，接受外部结果并记录 `externalMergeMethod`。工作流自己执行 `pr-merge` 时仍用 merge commit。
 
 ## 边界
 

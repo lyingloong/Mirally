@@ -81,7 +81,8 @@ export async function prepare(store, id, claimId) {
     item.status = 'engineering-ready'; return item;
   });
 }
-export async function snapshot(store, id, claimId, { verification, summary, expectedRevision, engineeringEpoch }) {
+export async function snapshot(store, id, claimId, { verification, summary, expectedRevision, engineeringEpoch, rework }) {
+  const reworkMapping = reworkItems(rework);
   return store.mutate(id, claimId, async item => {
     if (item.pendingSnapshot) throw new Error('Snapshot is uncertain; inspect then explicitly reconcile-snapshot, never replay it');
     if (item.status !== 'engineering' || expectedRevision !== item.revision || engineeringEpoch !== item.engineeringEpoch) throw new Error('Stale/unrequested engineering snapshot');
@@ -102,18 +103,29 @@ export async function snapshot(store, id, claimId, { verification, summary, expe
     const folder = path.join(store.root, 'artifacts', item.id);
     await store.checkedFile(folder); await mkdir(folder, { recursive: true });
     const artifactRef = path.join(folder, `r${String(artifactRevision).padStart(6, '0')}.json`);
-    const artifact = { requirementId: id, requirementRevision: item.revision, engineeringEpoch, artifactRevision, commit, tree: await git(cwd, 'rev-parse', 'HEAD^{tree}'), baseRevision: item.baseRevision, summary, verification, createdAt: new Date().toISOString() };
+    const artifact = { requirementId: id, requirementRevision: item.revision, engineeringEpoch, artifactRevision, commit, tree: await git(cwd, 'rev-parse', 'HEAD^{tree}'), baseRevision: item.baseRevision, summary, verification, rework: reworkMapping, createdAt: new Date().toISOString() };
     item.pendingSnapshot = { artifactRef, artifact }; item.status = 'snapshot-pending';
     await store.save(item); // Reserve the immutable revision BEFORE publishing the artifact.
     await atomicJSON(await store.checkedFile(artifactRef), artifact, { immutable: true });
     return finishSnapshot(item);
   });
 }
+function reworkItems(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > 12) throw new Error('Invalid rework mapping');
+  return value.map(entry => {
+    const commentId = Number(entry?.commentId);
+    if (!Number.isSafeInteger(commentId) || commentId <= 0) throw new Error('Invalid rework comment id');
+    const status = String(entry?.status ?? '').toLowerCase();
+    if (!['resolved', 'partial', 'unresolved'].includes(status)) throw new Error('Invalid rework status');
+    return { commentId, status, note: entry?.note ? String(entry.note).slice(0, 500) : '' };
+  });
+}
 function finishSnapshot(item) {
   const { artifactRef, artifact } = item.pendingSnapshot;
   const { artifactRevision, commit, requirementRevision, engineeringEpoch } = artifact;
-  item.implementation = { artifactRef, artifactRevision, commit, requirementRevision, engineeringEpoch };
-  item.pendingSnapshot = null; item.status = 'reviewing'; item.approval = null;
+  item.implementation = { artifactRef, artifactRevision, commit, requirementRevision, engineeringEpoch, rework: artifact.rework ?? [] };
+  item.pendingSnapshot = null; item.status = 'reviewing'; item.approval = null; item.reviewAdmission = null;
   return { item, artifactRef, artifactRevision, commit };
 }
 /** Explicit operator reconciliation, not an automatic retry or artifact overwrite. */
@@ -137,6 +149,8 @@ export async function reconcileSnapshot(store, id, claimId, { decision, note, ex
 export async function recordReview(store, id, claimId, { artifactRef, commit, decision, summary, verification, reviewer }) {
   return store.mutate(id, claimId, async item => {
     if (item.status !== 'reviewing' || !['pass', 'revise'].includes(decision) || item.implementation?.artifactRef !== artifactRef || item.implementation.commit !== commit) throw new Error('Review does not match current immutable implementation');
+    const admission = item.reviewAdmission;
+    if (!admission || admission.artifactRef !== artifactRef || admission.commit !== commit) throw new Error('Review was not admitted for the current immutable implementation');
     const artifact = await readJSON(await store.checkedFile(artifactRef));
     if (artifact.requirementId !== id || artifact.requirementRevision !== item.revision || artifact.commit !== commit) throw new Error('Stale artifact revision');
     const cwd = await checkedWorktree(store, item); await clean(cwd);

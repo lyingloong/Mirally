@@ -11,6 +11,8 @@ import zipfile
 from xml.etree import ElementTree
 
 MAX_TEXT = 100_000
+_DIAGNOSTIC_TYPES = (RuntimeError, TypeError, LookupError, OSError, AttributeError,
+                     ArithmeticError, MemoryError, AssertionError)
 
 
 class MaterialLimitError(ValueError):
@@ -117,13 +119,11 @@ def parse_material(name: str, data: bytes) -> dict:
         raise
     except Exception as error:
         if not _reported_by_parsers(error):
-            # The user still gets the actionable material note, but an unexpected
-            # runtime failure keeps naming itself in the log so a real regression
-            # stays findable instead of disappearing into "材料解析失败". Both hosts
-            # read this marked line: the workspace sidecar forwards all worker stderr,
-            # and the material upload host forwards just this marker out of its own
-            # child process (kernel/dsh/packages/mirally/mirally-product/src/materials.mjs).
-            print(f"mirally material parse unexpected: {type(error).__name__}: {str(error)[:200]}",
+            # Both hosts receive the same fixed diagnostic category without material
+            # names, parser messages or other user data.
+            category = next((kind.__name__ for kind in _DIAGNOSTIC_TYPES if isinstance(error, kind)),
+                            "UnexpectedError")
+            print(f"mirally material parse unexpected: {category}",
                   file=sys.stderr, flush=True)
         return parse_failure(error)
 

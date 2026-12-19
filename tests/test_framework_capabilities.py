@@ -296,13 +296,13 @@ class BasicCapabilityTests(unittest.TestCase):
         workspace = self.home / "workspace"
         workspace.mkdir(exist_ok=True)
         (workspace / "设计.docx").write_bytes(office_archive({"word/document.xml": "<document><t>正常正文</t></document>"}))
-        with mock.patch.object(materials, "extract", side_effect=RuntimeError("boom")):
+        with mock.patch.object(materials, "extract", side_effect=RuntimeError("private fixture content")):
             diagnostics = io.StringIO()
             with contextlib.redirect_stderr(diagnostics):
                 read = self.call("workspace.read", path="设计.docx")
         self.assertEqual(read["status"], "error")
         self.assertIn("材料解析失败", read["note"])
-        self.assertIn("RuntimeError: boom", diagnostics.getvalue())
+        self.assertEqual(diagnostics.getvalue().strip(), "mirally material parse unexpected: RuntimeError")
         with mock.patch.object(capabilities, "parse_material", side_effect=RuntimeError("outside")):
             with self.assertRaises(RuntimeError):
                 self.call("workspace.read", path="设计.docx")

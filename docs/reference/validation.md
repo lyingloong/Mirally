@@ -58,6 +58,9 @@ node --test tests/test_*.mjs
 node --test kernel/dsh/packages/mirally/mirally-product/tests/*.test.mjs
 node --test kernel/dsh/packages/mirally/mirally-extensions/tests/*.test.mjs
 
+# 独立浏览器 Edge 本机验收（需本机 Edge，headless；不随 PR 自动执行）
+node --test tests/test_framework_browser_capabilities.mjs
+
 # 构建内核、启动真实 Host、回环模型与协议子进程
 .\.venv\Scripts\python.exe tools\verify_framework.py
 
@@ -72,7 +75,7 @@ npm --prefix frontend/control-ui run build
 .\\.venv\\Scripts\\python.exe tools\\check_docs_links.py
 ```
 
-`tools/verify_framework.py` 不访问外部 API；它验证会话、工具、停止、重启、Skill、脚本产物、MCP 协议、原生插件、微信回环和主动入箱等链路。浏览器验收使用本机 Edge，独立 `playwright-core` 包不下载浏览器；可通过 `MIRALLY_PLAYWRIGHT` 显式选择模块或路径。相对路径基于仓库根目录，与执行时工作目录无关。
+`tools/verify_framework.py` 不访问外部 API；它验证会话、工具、停止、重启、Skill、脚本产物、MCP 协议、原生插件、微信回环和主动入箱等链路。浏览器验收使用本机 Edge，独立 `playwright-core` 包不下载浏览器；可通过 `MIRALLY_PLAYWRIGHT` 显式选择模块或路径。相对路径基于仓库根目录，与执行时工作目录无关。独立浏览器读取的边界回归（正文按 `offset` 加 `text_version` 分页、文本/元素截断标记、同 URL 正文被改写后续读回到开头）与点击、填写的确认前目标解析（唯一匹配给出可读标识、无匹配、多匹配、非法 selector、无已打开页面、非法地址）在 `tests/test_framework_browser_lifecycle.mjs` 用假页面对象纯离线驱动，已入 PR Node 离线清单；`tests/test_framework_browser_capabilities.mjs` 覆盖本机长页面渲染后读取、续读与页面自行改写正文，并核对真实确认详情里的目标标识与确认前失败提示，需装有 Edge 的本机单独验收。
 
 完整 Python 套件依赖可写的临时目录；同一 `TEMP` 目录残留旧数据时，个别记忆/观察分页用例可能报与本改动无关的失败。重跑前换用新的可写临时目录（例如 `$env:TEMP` 指向仓库内 gitignored 的空目录）即可复现全绿；CI runner 使用真实 Temp，不需要此覆盖。
 
@@ -115,7 +118,7 @@ node tools/verify_framework_weixin_browser.mjs <隔离home/runtime.json>
 | 活动与记忆 | 采集器、真实 UIA/WGC/OCR fixture、知识投影、事件视图、历史浏览器、记忆召回与纠正 |
 | 扩展 | 纯说明 Skill、资源 Skill、脚本确认与指纹、MCP 全部接入面、可信插件启停 |
 | 桌面 | WebView2 原生裁剪、命中区域、最小化/托盘、伙伴交互、关闭与明确退出；真实窗口顺序运行 |
-| Windows 控件操作 | 在测试窗口用真实 UIA 检查编号、标注图、填值回读、按钮效果及失效目标。会话审批与来源用隔离测试验证 |
+| Windows 控件操作 | 在测试窗口用真实 UIA 检查编号、标注图、填值回读、按钮效果及失效目标；窗口列表只含 DWM 确认显示的窗口，cloaked 过滤、单窗口确认不了时的拒绝，以及「查询全部失败才报错、确认无可见窗口才正常为空」由离线用例覆盖，cloak 往返、拒绝文案与这两种列表结果在自建窗口实测。会话审批与来源用隔离测试验证 |
 | 前端 | 固定来源逐文件校验、正式构建、浏览器模块 import 检查、主要产品页面与窄屏 |
 
 最近一批完整记录集中在 2026-10-29 的微信、日历和定时能力；2026-10-31 的会话中心重构（移除工作 owner、通用后台作业、摘要）以对应提交的隔离测试和实际页面检查为准，本文不重复抄录每次数量。
