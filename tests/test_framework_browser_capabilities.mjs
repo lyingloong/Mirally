@@ -9,7 +9,7 @@ const {chromium} = loadPlaywright();
 const longBody = '甲'.repeat(70000);
 
 test('isolated browser observes and interacts with a local page after individual approvals',async()=>{
-  const server=createServer((_req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(_req.url==='/long'?`<title>Long</title><p>${longBody}</p>`:'<title>Fixture</title><input id="name"><button onclick="document.querySelector(\'#result\').textContent=document.querySelector(\'#name\').value">Go</button><p id="result"></p>');});
+  const server=createServer((_req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(_req.url==='/long'?`<title>Long</title><p>${longBody}</p>`:'<title>Fixture</title><label for="name">姓名</label><input id="name"><button onclick="document.querySelector(\'#result\').textContent=document.querySelector(\'#name\').value">Go</button><p id="result"></p>');});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const tools=new Map(), approvals=[];
   let consumed='cmd',origin='desktop',revoked=false,browser;
@@ -20,13 +20,29 @@ test('isolated browser observes and interacts with a local page after individual
     await call('mirally_browser_open',{url:`http://127.0.0.1:${server.address().port}/`});
     assert.equal(approvals[0].commandId,'cmd');
     await call('mirally_browser_fill',{selector:'#name',value:'测试内容'});
-    assert.match(approvals.at(-1).detail,/测试内容/);
+    const filled=JSON.parse(approvals.at(-1).detail);
+    assert.equal(filled.selector,'#name');assert.equal(filled.tag,'input');assert.equal(filled.id,'name');
+    assert.equal(filled.label,'姓名');assert.equal(filled.value,'测试内容');
     await call('mirally_browser_click',{selector:'button'});
+    const clicked=JSON.parse(approvals.at(-1).detail);
+    assert.equal(clicked.selector,'button');assert.equal(clicked.tag,'button');assert.equal(clicked.label,'Go');
     const result=await call('mirally_browser_read',{});
     assert.match(result.text,/测试内容/);assert.equal(result.untrusted_content,true);
     assert.equal(result.truncated,false);assert.ok(!('next_offset'in result));
     assert.ok(result.elements.some(item=>item.tag==='input' && item.selector));
     assert.equal(approvals.length,4);
+    // The target is resolved on the open page before the request, so an unusable one costs neither a
+    // confirmation nor a page action, exactly as the offline fake page proves.
+    const shown=browser.contexts()[0].pages()[0];
+    await shown.evaluate(()=>{document.querySelector('#result').textContent='KEEP';});
+    const asks=approvals.length;
+    for(const [selector,pattern] of [['#missing',/没有匹配/],['[id]',/匹配到 2 个/],['##',/不是有效的 CSS 选择器/]]) {
+      await assert.rejects(call('mirally_browser_click',{selector}),pattern);
+      await assert.rejects(call('mirally_browser_fill',{selector,value:'x'}),pattern);
+    }
+    assert.equal(approvals.length,asks,'an unusable target must not request confirmation');
+    assert.equal(await shown.evaluate(()=>document.querySelector('#result').textContent),'KEEP','a refused click never reaches the page');
+    assert.equal(await shown.evaluate(()=>document.querySelector('#name').value),'测试内容','a refused fill never reaches the page');
     host.actionGate.request=async()=>false;
     await assert.rejects(call('mirally_browser_click',{selector:'button'}),/未获批准/);
     host.actionGate.request=async()=>true;

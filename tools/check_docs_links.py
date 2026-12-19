@@ -4,7 +4,7 @@ Run from the repository root:
 
     python tools/check_docs_links.py
 
-External URLs and fenced code blocks are ignored. Repository-internal fragments
+External URLs and literal code blocks are ignored. Repository-internal fragments
 (`other.md#heading` and `#heading`) are resolved against GitHub-style heading
 slugs; repeated headings receive GitHub's `-1`, `-2`, ... suffixes in document
 order. A heading is rendered before GitHub slugs it, so headings containing raw
@@ -51,20 +51,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SKIP_PARTS = {"node_modules", ".venv", ".git", "output", ".artifacts", "dsh"}
 # The kernel tree is upstream source, but this one file is maintained by Mirally.
 FORCE_CHECK = {ROOT / "kernel" / "dsh" / "UPSTREAM.md"}
-LINK = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 FENCE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
 # Index coverage only sees what the reader is shown, so HTML comments join fenced
 # code in being removed before scanning. The alternation is scanned left to right,
 # so a fence marker inside a comment cannot pair up with a real fence, and vice versa.
 NON_CONTENT = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~", re.DOTALL)
-# A clickable inline link: a leading `!` renders an image and a backslash escapes
-# the bracket, so neither form navigates to the target the way an index entry must.
-INLINE_LINK = re.compile(r"(?<![\\!])\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
-# Link reference definitions (`[label]: target`, optionally `<braced>` plus a title)
-# and the reference forms that consume them: `[text][label]`, `[text][]`, `[text]`.
-LINK_DEF = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]+)>?", re.M)
-REF_LINK = re.compile(r"(?<![\\!])\[([^\]]*)\]\[([^\]]*)\]")
-SHORTCUT_LINK = re.compile(r"(?<![\\!\[])\[([^\]]+)\](?![\[(])")
+# Recognize the entire image or reference before scanning subsequent links.
+LINK_DEF = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]+)>?[^\n]*", re.M)
+CONTENT_LINK = re.compile(
+    r"(?P<prefix>\\|!)?\[(?P<label>[^\]\n]*)\]"
+    r"(?:\(\s*<?(?P<target>[^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)"
+    r"|\[(?P<reference>[^\]\n]*)\])?"
+)
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.M)
 # GitHub renders a heading (including inline links/images and HTML) before slugging it.
 HEADING_MARKUP = re.compile(r"<[^>]+>|!?\[[^\]]*\]\([^)]*\)")
@@ -262,13 +260,13 @@ def repository_links(target: str, repository: str | None, root: Path = ROOT) -> 
 
 def check(path: Path, *, root: Path = ROOT,
           anchors: dict[Path, tuple[set[str], bool]] | None = None) -> list[str]:
-    """Relative link and anchor problems in one file; fenced code is ignored."""
-    text = FENCE.sub("", path.read_text(encoding="utf-8"))
+    """Relative link and anchor problems in one file; literal content is ignored."""
+    text = readable_text(path.read_text(encoding="utf-8"))
     cache: dict[Path, tuple[set[str], bool]] = {} if anchors is None else anchors
     repository = git_repository(root)
     missing: list[str] = []
-    for match in LINK.finditer(text):
-        target = match.group(1).strip()
+    for target in link_targets(text, include_images=True):
+        target = target.strip()
         if not target:
             continue
         if target.startswith(("http://", "https://")):
@@ -342,12 +340,15 @@ def _strip_code_spans(text: str) -> str:
 
 
 def readable_text(text: str) -> str:
-    """The text a reader is shown: fenced code, HTML comments and code spans removed.
+    """Text outside code blocks, HTML comments and inline code spans.
 
-    Those three render literally (or not at all), so a `[x](y.md)` written inside one
+    These forms render literally (or not at all), so a `[x](y.md)` written inside one
     of them is not a link the reader can click.
     """
-    return _strip_code_spans(NON_CONTENT.sub("", text))
+    text = NON_CONTENT.sub("", text)
+    # Indented code cannot provide navigation entries or link definitions.
+    text = re.sub(r"^(?: {4}| {0,3}\t)[^\n]*", "", text, flags=re.M)
+    return _strip_code_spans(text)
 
 
 def _label_key(label: str) -> str:
@@ -366,34 +367,32 @@ def _reference_target(definitions: dict[str, str], label: str) -> str | None:
     return definitions.get(_label_key(label))
 
 
-def linked_paths(path: Path, root: Path = ROOT) -> set[str]:
-    """Keys of the targets one file links to, counting only links a reader can click.
-
-    The `LINK`/`FENCE` parsing and path resolution of `check()` are reused (the inline
-    form additionally drops image and backslash-escaped brackets), together with the
-    same skipping of empty and external targets. Reference links count when their
-    label resolves through a definition in the same file, which is what makes them
-    clickable; a definition without any reference renders as nothing and is not a
-    link. Existence and anchors stay `check()`'s business.
-    """
-    text = readable_text(path.read_text(encoding="utf-8"))
+def link_targets(text: str, *, include_images: bool = False) -> list[str]:
+    """Resolve inline and reference links without counting reference labels twice."""
     definitions: dict[str, str] = {}
     for match in LINK_DEF.finditer(text):
         label = match.group(1).strip()
         if label and not label.startswith("^"):
             definitions.setdefault(_label_key(label), match.group(2))
-    # The renderer removes definitions from the content; without this a definition
-    # line like `[note]: page.md` would feed its own `[note]` shortcut below.
     text = LINK_DEF.sub(" ", text)
-    targets = [match.group(1) for match in INLINE_LINK.finditer(text)]
-    for match in REF_LINK.finditer(text):
-        target = _reference_target(definitions, match.group(2).strip() or match.group(1))
+    targets: list[str] = []
+    for match in CONTENT_LINK.finditer(text):
+        prefix = match.group("prefix")
+        if prefix == "\\" or (prefix == "!" and not include_images):
+            continue
+        target = match.group("target")
+        if target is None:
+            target = _reference_target(
+                definitions, match.group("reference") or match.group("label")
+            )
         if target:
             targets.append(target)
-    for match in SHORTCUT_LINK.finditer(text):
-        target = _reference_target(definitions, match.group(1))
-        if target:
-            targets.append(target)
+    return targets
+
+
+def linked_paths(path: Path, root: Path = ROOT) -> set[str]:
+    """Keys of clickable local targets, excluding images and literal content."""
+    targets = link_targets(readable_text(path.read_text(encoding="utf-8")))
     keys: set[str] = set()
     for target in targets:
         target = target.strip()

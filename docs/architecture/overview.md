@@ -103,6 +103,8 @@ Windows x64、Python 3.10、Node 24+（含 npm）和 Microsoft Edge WebView2 Run
 - **`INTERNAL_ERROR` 不回显请求**：回执固定为 `{"error": {"code": "INTERNAL_ERROR", "message": "product operation failed"}}`，`id` 照常回填，便于调用方配对。诊断只写 stderr 一行：`framework RPC failed: method=<路由名> <异常类型> <文件:行号:函数名> …`，链式异常按外到内以 `<-` 连接；仓库根内的帧显示为仓库相对路径，根外只显示文件名。该行不含异常消息、请求参数、局部变量与绝对本地路径，长度有界（2000 字符内，低于宿主 sidecar 的 4096 字符切片上限），经宿主 logger 落入 `<home>/logs/host.log`。请求内容、参数和凭据不会出现在回执或 stderr 中。
 - **`worker_lock` 单实例**：worker 启动取得 `<home>/framework/worker.lock` 的排他锁（Windows `msvcrt.locking`，其他平台 `fcntl.flock`）。同一 home 上的第二个 worker 在启动阶段失败退出、非零退出码、stdout 无输出，并在 stderr 说明原因；不同 home 互不影响。这样活动、投递和会话状态不会被两个 owner 同时改写。
 
+材料上传与工作区读取共用解析失败回执。解析器之外的意外异常只记录预定义的异常类别，不记录材料名称、原始异常消息或材料内容。
+
 回归测试 `tests/test_framework_worker_protocol.py` 以子进程方式启动真实 worker，按本契约逐条覆盖上面的行、`id`、四类回执、不回显、`INTERNAL_ERROR` 单行诊断和单实例行为；它只观察协议，不替换实现。
 
 ## 默认行为

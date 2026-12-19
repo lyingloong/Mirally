@@ -371,6 +371,26 @@ class TopicIndexTests(unittest.TestCase):
         self.assertEqual(self.checker.index_problems(self.root),
                          ["docs/README.md -> docs/architecture/notebook.md"])
 
+    def test_reference_image_and_indented_code_do_not_count(self):
+        self.write("docs/architecture/notebook.md", "# Notebook\n")
+        for content in (
+            "![cover][note]\n\n[note]: architecture/notebook.md\n",
+            "![note][]\n\n[note]: architecture/notebook.md\n",
+            "    [note](architecture/notebook.md)\n",
+            "\t[note](architecture/notebook.md)\n",
+        ):
+            with self.subTest(content=content):
+                self.write("docs/README.md", content)
+                self.assertEqual(self.checker.index_problems(self.root),
+                                 ["docs/README.md -> docs/architecture/notebook.md"])
+
+    def test_reference_anchor_is_checked(self):
+        self.write("docs/architecture/notebook.md", "# Notebook\n")
+        index = self.write("docs/README.md",
+                           "[Notebook][note]\n\n[note]: architecture/notebook.md#missing\n")
+        self.assertEqual(self.checker.check(index, root=self.root),
+                         [f"{Path('docs/README.md')} -> architecture/notebook.md#missing"])
+
     def test_reference_style_index_links_are_accepted(self):
         # Full, collapsed and shortcut reference links open their target when the
         # label resolves on the same page, so each of them indexes the page.
