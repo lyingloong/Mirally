@@ -1,6 +1,6 @@
 /** Launch the Mirally-owned composition from the repository's built kernel. */
 import {parseArgs} from 'node:util';
-import {mkdirSync, writeFileSync} from 'node:fs';
+import {mkdirSync, writeFileSync, rmSync} from 'node:fs';
 import {resolve, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -27,6 +27,10 @@ installFailLoud('mirally');
 const ctx = await boot('mirally', path, patches);
 const product = ctx.get('mirallyProduct');
 if (!product?.ready) { await ctx.fiber.dispose(); throw new Error('Mirally product did not become ready'); }
+// A successful start retires the attempt-specific report, if one was created.
+if (process.env.MIRALLY_STARTUP_ERROR_PATH) {
+  rmSync(process.env.MIRALLY_STARTUP_ERROR_PATH, {force: true});
+}
 let closing;
 function stop() { closing ??= Promise.resolve(ctx.fiber.dispose()).then(() => { process.stdin.destroy(); process.exitCode = 0; }); return closing; }
 ctx.on('mirally/shutdown-requested', () => void stop());
