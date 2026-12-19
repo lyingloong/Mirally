@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import webbrowser
@@ -52,6 +53,34 @@ def discover_node(root: Path, explicit: str | None = None) -> Path:
         if parts is not None and ((parts[0] == 22 and parts >= (22, 19, 0)) or parts[0] >= 24):
             return path.resolve()
     raise RuntimeError("Prepare Node 22.19+ (22.x) or Node 24+, or set MIRALLY_NODE. Then run tools/setup_framework.py.")
+
+
+class FrameworkStartupError(RuntimeError):
+    """An actionable product startup failure, safe to present to the user."""
+
+
+SCHEMA_STARTUP_MESSAGE = "产品数据由更新版本创建。请升级 Mirally 后重试，或改用新的隔离 --home。当前数据未被修改。"
+
+
+def read_startup_error(path: Path) -> str | None:
+    """Read and consume the private report for this particular launch."""
+    try:
+        with path.open("rb") as report:
+            raw = report.read(4097)
+        if len(raw) > 4096:
+            return None
+        data = json.loads(raw)
+        if (isinstance(data, dict) and data.get("code") == "SCHEMA_VERSION"
+                and isinstance(data.get("message"), str) and data["message"]):
+            return SCHEMA_STARTUP_MESSAGE
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return None
 
 
 class FrameworkHost:
@@ -102,21 +131,26 @@ class FrameworkHost:
         command = [str(node), str(kernel / "packages/mirally/mirally-product/start.mjs"), "--root", str(self.root), "--home", str(self.home), "--python", str(python), "--port", str(self.port)]
         if self.test_mode:
             command.append("--test-mode")
-        env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-        self.process = subprocess.Popen(command, cwd=self.root, env=env, stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        self.owned = True
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                self.close()
-                raise RuntimeError(f"Mirally kernel exited during startup. Inspect {logs / 'host.log'}")
-            runtime = self._existing()
-            if runtime and runtime.get("pid") == self.process.pid:
-                self.runtime = runtime
-                return runtime
-            time.sleep(0.15)
-        self.close()
-        raise RuntimeError(f"Mirally startup timed out. Inspect {logs / 'host.log'}")
+        with tempfile.TemporaryDirectory(prefix="mirally-startup-") as attempt:
+            report = Path(attempt) / "startup-error.json"
+            env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", MIRALLY_STARTUP_ERROR_PATH=str(report))
+            self.process = subprocess.Popen(command, cwd=self.root, env=env, stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.owned = True
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if self.process.poll() is not None:
+                    message = read_startup_error(report)
+                    self.close()
+                    if message:
+                        raise FrameworkStartupError(message)
+                    raise RuntimeError(f"Mirally kernel exited during startup. Inspect {logs / 'host.log'}")
+                runtime = self._existing()
+                if runtime and runtime.get("pid") == self.process.pid:
+                    self.runtime = runtime
+                    return runtime
+                time.sleep(0.15)
+            self.close()
+            raise RuntimeError(f"Mirally startup timed out. Inspect {logs / 'host.log'}")
 
     @property
     def url(self) -> str:
@@ -167,6 +201,9 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(0.5)
         else:
             desktop(host)
+    except FrameworkStartupError as error:
+        print(str(error), file=sys.stderr, flush=True)
+        return 1
     except KeyboardInterrupt:
         pass
     finally:

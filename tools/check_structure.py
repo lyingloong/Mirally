@@ -68,12 +68,7 @@ IMPORT_RULES = {
     "mirally/runtime/": ("mirally.framework",),
 }
 # Known, reviewed violations: reported as exceptions instead of failures.
-# See the "依赖方向" section of docs/reference/repository-layout.md (R2).
-IMPORT_EXCEPTIONS = {
-    ("mirally/runtime/speech_credentials.py", "mirally.framework"):
-        "R2 known exception: CredentialProtector is shared with speech credentials; "
-        "fixing the layer direction is a separate point.",
-}
+IMPORT_EXCEPTIONS = {}
 
 
 def _git_index_paths(root: Path) -> list[str]:

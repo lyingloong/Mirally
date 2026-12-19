@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
 import tempfile
 import unittest
 import yaml
 
+from mirally.core.credentials import CredentialProtector
 from mirally.framework import FrameworkError, FrameworkService
 from mirally.framework_workers import WorkerSupervisor
 
@@ -21,6 +23,74 @@ class ModelConnectionTests(unittest.TestCase):
 
     def call(self, method, **params):
         return self.service.call(method, params)
+
+    def stored(self, key):
+        row = self.service.db.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0])
+
+    def test_model_keys_are_protected_and_private_reads_restore_literal_input(self):
+        default_key = "default-private-fixture-key"
+        named_key = "dpapi:literal-provider-api-key"
+        self.call("settings.update", patch={"model": {"api_key": default_key}})
+        identity = self.call("model.connection.save", name="Named", model={"api_key": named_key})["connection_id"]
+        protector = CredentialProtector()
+        self.assertEqual(protector.unprotect(self.stored("model")["api_key"]), default_key)
+        self.assertEqual(protector.unprotect(self.stored("model_connections")[identity]["model"]["api_key"]), named_key)
+        self.service.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        data = self.service.path.read_bytes()
+        for key in (default_key, named_key):
+            self.assertNotIn(key.encode(), data)
+        self.service.close()
+        self.service = FrameworkService(self.root, self.home)
+        internal = self.call("internal.settings.get")
+        self.assertEqual(internal["model"]["api_key"], default_key)
+        self.assertEqual(internal["model_connections"][identity]["model"]["api_key"], named_key)
+        for method in ("settings.get", "model.connections.list"):
+            public = self.call(method)
+            for key in (default_key, named_key):
+                self.assertNotIn(key, str(public))
+            self.assertIn("api_key_configured", str(public))
+
+    def test_legacy_plaintext_and_unreadable_ciphertext_survive_other_edits(self):
+        self.call("settings.update", patch={"model": {"base_url": "https://one.example", "api_key": "old"}})
+        stored = self.stored("model")
+        stored["api_key"] = "legacy-plaintext"
+        self.service.db.execute("UPDATE settings SET value_json=? WHERE key='model'", (json.dumps(stored),))
+        self.assertEqual(self.call("internal.settings.get")["model"]["api_key"], "legacy-plaintext")
+        self.call("settings.update", patch={"model": {"max_tokens": 4096}})
+        migrated = self.stored("model")["api_key"]
+        self.assertTrue(CredentialProtector.is_protected(migrated))
+        self.assertEqual(CredentialProtector().unprotect(migrated), "legacy-plaintext")
+
+        a = self.call("model.connection.save", name="A", model={"base_url": "https://a.example", "model_id": "a", "api_key": "first"})["connection_id"]
+        b = self.call("model.connection.save", name="B", model={"api_key": "second"})["connection_id"]
+        stored = self.stored("model_connections")
+        broken = "dpapi:invalid@@"
+        stored[a]["model"]["api_key"] = broken
+        self.service.db.execute("UPDATE settings SET value_json=? WHERE key='model_connections'", (json.dumps(stored),))
+        self.service.close()
+        self.service = FrameworkService(self.root, self.home)
+        internal = self.call("internal.settings.get")
+        self.assertEqual(internal["model_connections"][a]["model"]["api_key"], "")
+        self.assertEqual(internal["model_connections"][b]["model"]["api_key"], "second")
+        public = self.call("settings.get")["model_connections"][a]["model"]
+        self.assertFalse(public["api_key_configured"])
+        self.assertTrue(public["api_key_unavailable"])
+        self.assertNotIn(broken, str(public))
+        with self.assertRaisesRegex(FrameworkError, "API Key"):
+            self.call("model.connection.save", connection_id=a, model={"base_url": "https://other.example"})
+        self.call("model.connection.save", connection_id=b, name="Edited", model={"max_tokens": 4096})
+        self.call("model.catalog.save", connection_id=b, model={"model_id": "first-model"})
+        self.call("model.catalog.save", connection_id=a, model={"model_id": "a-extra"})
+        self.call("model.connection.save", connection_id=a, name="Still unavailable", model={})
+        self.call("settings.update", patch={"do_not_disturb": True})
+        self.call("model.connection.remove", connection_id=b)
+        persisted = self.stored("model_connections")[a]["model"]
+        self.assertEqual(persisted["api_key"], broken)
+        self.assertNotIn("api_key_unavailable", persisted)
+        self.call("model.connection.save", connection_id=a, model={"api_key": ""})
+        self.assertEqual(self.stored("model_connections")[a]["model"]["api_key"], "")
+        self.assertFalse(self.call("settings.get")["model_connections"][a]["model"].get("api_key_unavailable", False))
 
     def test_legacy_default_remains_owned_without_copying_credentials(self):
         self.call("settings.update", patch={"model": {"base_url": "https://one.example/v1", "model_id": "old", "api_key": "old-secret"}})

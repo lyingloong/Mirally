@@ -69,3 +69,16 @@ test('a truncated discovery result shows one actionable note that clears with th
   page.clearDiscovered();
   assert.equal(page.discoveredModels,null);assert.equal(page.discoveredTruncated,false);
 });
+
+test('a copied connection with an unreadable key prompts for replacement and allows clearing',()=>{
+  const {page}=fixture();
+  page.settings={model:{api_key_configured:false,api_key_unavailable:true},model_connections:{},model_routes:{}};
+  const content=JSON.stringify(page.modelPage());
+  assert.match(content,/保存的密钥无法读取，请重新填写/);
+  assert.match(content,/清除已保存凭据/);
+  assert.doesNotMatch(content,/本地服务可留空/);
+  page.settings.model={api_key_configured:false};
+  const empty=JSON.stringify(page.modelPage());
+  assert.match(empty,/本地服务可留空/);
+  assert.doesNotMatch(empty,/保存的密钥无法读取/);
+});

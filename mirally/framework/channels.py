@@ -6,8 +6,6 @@ use an owner-only directory/database (the supported desktop target is Windows).
 """
 from __future__ import annotations
 
-import base64
-import ctypes
 import hashlib
 import json
 import os
@@ -15,6 +13,8 @@ from pathlib import Path
 import re
 import uuid
 from urllib.parse import urlsplit
+
+from mirally.core.credentials import CredentialError, CredentialProtector
 
 
 CHANNEL_SCHEMA = (
@@ -70,49 +70,6 @@ def _json(value, name):
     return result
 
 
-class CredentialProtector:
-    """No machine/user paths are embedded in the stored value."""
-    def protect(self, text):
-        if os.name != "nt":
-            return "owner-only:" + base64.b64encode(text.encode("utf-8")).decode("ascii")
-        return "dpapi:" + base64.b64encode(self._crypt(text.encode("utf-8"), False)).decode("ascii")
-
-    def unprotect(self, value):
-        prefix, _, encoded = value.partition(":")
-        try:
-            raw = base64.b64decode(encoded, validate=True)
-            if prefix == "dpapi" and os.name == "nt":
-                raw = self._crypt(raw, True)
-            elif prefix != "owner-only" or os.name == "nt":
-                _fail("CREDENTIAL_UNAVAILABLE", "WeChat credentials belong to another user or platform; reconnect")
-            return raw.decode("utf-8")
-        except (ValueError, UnicodeError):
-            _fail("CREDENTIAL_UNAVAILABLE", "WeChat credentials cannot be read; reconnect")
-
-    @staticmethod
-    def _crypt(data, decrypt):
-        from ctypes import wintypes
-        class Blob(ctypes.Structure):
-            _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
-        buffer = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
-        source = Blob(len(data), buffer)
-        target = Blob()
-        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        # CRYPTPROTECT_UI_FORBIDDEN; no LOCAL_MACHINE flag, so current-user only.
-        if decrypt:
-            okay = crypt32.CryptUnprotectData(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(target))
-        else:
-            okay = crypt32.CryptProtectData(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(target))
-        if not okay:
-            _fail("CREDENTIAL_UNAVAILABLE", "Windows credential protection failed; reconnect")
-        try:
-            return ctypes.string_at(target.data, target.size)
-        finally:
-            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-            kernel32.LocalFree(ctypes.cast(target.data, ctypes.c_void_p))
-
-
 class WeixinChannels:
     MAX_PENDING = 1000
     EVENT_STATES = {"queued", "submitted", "completed", "rejected", "unknown"}
@@ -146,10 +103,16 @@ class WeixinChannels:
         return self.service.db
 
     def _protected(self, value):
-        return None if value is None else self.protector.protect(value)
+        try:
+            return None if value is None else self.protector.protect(value)
+        except CredentialError:
+            _fail("CREDENTIAL_UNAVAILABLE", "WeChat credentials cannot be saved; reconnect")
 
     def _revealed(self, value):
-        return None if value is None else self.protector.unprotect(value)
+        try:
+            return None if value is None else self.protector.unprotect(value)
+        except CredentialError:
+            _fail("CREDENTIAL_UNAVAILABLE", "WeChat credentials cannot be read; reconnect")
 
     def _state(self):
         result = dict(self.db.execute("SELECT * FROM channel_weixin WHERE singleton=1").fetchone())
