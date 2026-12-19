@@ -73,6 +73,7 @@ ORDINARY_CREDENTIAL_NOTE = re.compile(
 )
 IDENTITY = re.compile(r"(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)|\b\d{3}-\d{2}-\d{4}\b")
 CARD_CANDIDATE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?![ -]?\d)")
+PATH_JOINER = "\u200d"
 _UNSPECIFIED = object()
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 MICROSECOND = timedelta(microseconds=1)
@@ -171,13 +172,28 @@ def _has_credential(value):
     return int(bool(CREDENTIAL.search(unicodedata.normalize("NFKC", value))))
 
 
+def _char_is_hidden(sequence, index):
+    """Allow a zero-width joiner only between symbols, including emoji with a variation selector."""
+    char = sequence[index]
+    if char != PATH_JOINER:
+        return unicodedata.category(char).startswith("C") or char in ("\u2028", "\u2029")
+    left = index - 1
+    if left >= 0 and sequence[left] == "\ufe0f":
+        left -= 1
+    return (left < 0 or index + 1 >= len(sequence)
+            or not unicodedata.category(sequence[left]).startswith("S")
+            or not unicodedata.category(sequence[index + 1]).startswith("S"))
+
+
 def _path(value):
     if not isinstance(value, str) or len(value) > 100:
         raise _error("INVALID_PARAMS", "目录路径最多四级，每级最多 24 字。")
+    if any(unicodedata.category(char) in {"Cc", "Zl", "Zp"} for char in value):
+        raise _error("INVALID_PARAMS", "目录路径不能含控制字符或换行。")
     segments = [unicodedata.normalize("NFC", part.strip()) for part in value.split("/")]
     if len(segments) > 4 or any(
         not 1 <= len(part) <= 24 or _fold(part) in {".", ".."} or "/" in _fold(part) or "\\" in _fold(part)
-        or any(unicodedata.category(char).startswith("C") for char in part)
+        or any(_char_is_hidden(part, index) for index in range(len(part)))
         for part in segments
     ):
         raise _error("INVALID_PARAMS", "目录路径最多四级，每级须为 1 至 24 字的有效名称。")
@@ -211,6 +227,16 @@ def _export_entry(row):
     if row["sensitivity"] == "private":
         meta.append("- 可见性：私密")
     return "\n".join(lines + meta + ["", row["body"].strip(), "", ""]) + "\n"
+
+
+def _preview_path(value, maximum=120):
+    """Preserve spaces and joined emoji while sanitizing invalid stored paths per segment."""
+    cleaned = "/".join("".join(" " if _char_is_hidden(segment, index) else char
+                               for index, char in enumerate(segment))
+                       for segment in value.split("/"))
+    if len(cleaned) > maximum:
+        return f"{cleaned[:maximum]}…（共 {len(cleaned)} 字）"
+    return cleaned
 
 
 def _request_signature(operation, params, include_private, credential_as_note):
@@ -449,10 +475,10 @@ class NotebookOwner:
                 if collection_path is None:
                     parts.append("目录：未分类")
                 else:
-                    parts.append(f"目录：{'私密目录（名称已隐藏）' if collection_private else _preview_text(collection_path, 120)}")
+                    parts.append(f"目录：{'私密目录（名称已隐藏）' if collection_private else _preview_path(collection_path)}")
             elif operation == "create_collection":
                 path, private = self._preview_collection_path(params.get("path"), include_private)
-                parts.append(f"目录：{'私密目录（名称已隐藏）' if private else _preview_text(path, 120)}")
+                parts.append(f"目录：{'私密目录（名称已隐藏）' if private else _preview_path(path)}")
             elif operation in {"revise", "reverse", "delete", "move"}:
                 row = self._entry_row(params.get("entry_id"), include_private)
                 self._check_revision(row, params.get("expected_revision"))
@@ -490,20 +516,20 @@ class NotebookOwner:
                             if params.get("collection_id") is not None else None
                         collection_private = bool(collection and collection["sensitivity"] == "private")
                         path = collection["path"] if collection else None
-                        parts.append(f"目标目录：{'私密目录（名称已隐藏）' if collection_private else _preview_text(path, 120) if path else '未分类'}")
+                        parts.append(f"目标目录：{'私密目录（名称已隐藏）' if collection_private else _preview_path(path) if path else '未分类'}")
             else:
                 collection = self._collection_row(params.get("collection_id"), include_private)
                 if params.get("expected_revision") is not None:
                     self._check_revision(collection, params["expected_revision"])
                 private = collection["sensitivity"] == "private"
-                parts.append(f"目录：{'私密目录（名称已隐藏）' if private else _preview_text(collection['path'], 120)}")
+                parts.append(f"目录：{'私密目录（名称已隐藏）' if private else _preview_path(collection['path'])}")
                 parts.append(f"版本：{collection['revision']}")
                 if operation == "rename_collection":
                     title = _collection_title(params.get("title"))
                     parent = collection["path"].rpartition("/")[0]
                     new_path = f"{parent}/{title}" if parent else title
                     sensitive = _privacy(new_path)[0]
-                    shown = "私密名称（已隐藏）" if private or sensitive else _preview_text(new_path, 120)
+                    shown = "私密名称（已隐藏）" if private or sensitive else _preview_path(new_path)
                     parts.append(f"新目录：{shown}")
                 else:
                     descendants = self._subtree(collection)
