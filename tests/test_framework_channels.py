@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from mirally.framework import FrameworkError, FrameworkService
-from mirally.framework.channels import CredentialProtector, WeixinChannels
+from mirally.core.credentials import CredentialProtector
+from mirally.framework.channels import WeixinChannels
 from mirally.framework.service import SCHEMA_VERSION
 
 

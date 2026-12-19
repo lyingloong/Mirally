@@ -437,8 +437,8 @@ export class MirallySettingsPage extends MirallyLightDomElement {
         ${this.modelInput("model_id", "默认模型 ID", "text", {description: "可留空，稍后从模型列表添加。"})}
         ${this.field("API Key", html`<input class="settings-input" type="password" aria-label="API Key" data-testid="mirally-settings-model-key" autocomplete="new-password" spellcheck="false"
           ?disabled=${this.busy || this.loading}
-          @input=${() => {this.modelDirty = true; this.modelTest = null;}}>`, this.savedConnectionModel.api_key_configured ? "已保存；留空保持不变。" : "本地服务可留空。")}
-        ${this.savedConnectionModel.api_key_configured ? renderSettingsRow({title:'清除已保存凭据', description:'保存连接时删除此连接的 API Key。',control:html`<span data-testid="mirally-settings-model-clear-key"><input type="checkbox" aria-label="清除已保存凭据" .checked=${live(this.clearModelKey)} ?disabled=${this.busy||this.loading} @change=${(event: Event)=>{this.clearModelKey=(event.target as HTMLInputElement).checked;this.modelDirty=true;}}></span>`}) : nothing}
+          @input=${() => {this.modelDirty = true; this.modelTest = null;}}>`, this.savedConnectionModel.api_key_unavailable ? "保存的密钥无法读取，请重新填写。" : this.savedConnectionModel.api_key_configured ? "已保存；留空保持不变。" : "本地服务可留空。")}
+        ${(this.savedConnectionModel.api_key_configured || this.savedConnectionModel.api_key_unavailable) ? renderSettingsRow({title:'清除已保存凭据', description:'保存连接时删除此连接的 API Key。',control:html`<span data-testid="mirally-settings-model-clear-key"><input type="checkbox" aria-label="清除已保存凭据" .checked=${live(this.clearModelKey)} ?disabled=${this.busy||this.loading} @change=${(event: Event)=>{this.clearModelKey=(event.target as HTMLInputElement).checked;this.modelDirty=true;}}></span>`}) : nothing}
       `)}
       <details class="mirally-product-disclosure" data-testid="mirally-settings-model-advanced"><summary>模型参数</summary>
       ${renderSettingsSection({}, html`
