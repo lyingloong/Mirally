@@ -12,7 +12,7 @@ function fixture() {
     customElement:()=>target=>target,state:()=>()=>{},property:()=>()=>{},consume:()=>()=>{},applicationContext:{},
     eventOptions:options=>(_target,_name,descriptor)=>Object.assign(descriptor.value,options),
     HTMLElement:Element,MirallyLightDomElement:class{},SubscriptionsController:class{watch(){return this;}},
-    renderSettingsSection:(_options,content)=>content,renderSettingsRow:options=>options.control,
+    renderSettingsSection:(_options,content)=>content,renderSettingsRow:options=>[options.title,options.description,options.control],
     renderSettingsEmpty:()=>'',isDeepSeekEndpoint:()=>false};
   vm.runInNewContext(source+'\nglobalThis.Page=MirallySettingsPage;',sandbox);
   return {page:new sandbox.Page(),Element};
@@ -53,4 +53,18 @@ test('named connection and routing option selection follows the saved identity o
   assert.equal(options.find(item=>item.values[0]==='default').values[1],false);
   const routes=templates(page.routingSection()).filter(item=>item.strings[0]==='<option value='&&item.values[0]==='other');
   assert.deepEqual(routes.map(item=>item.values[1]),[true,false]);
+});
+
+
+test('a copied connection with an unreadable key prompts for replacement and allows clearing',()=>{
+  const {page}=fixture();
+  page.settings={model:{api_key_configured:false,api_key_unavailable:true},model_connections:{},model_routes:{}};
+  const content=JSON.stringify(page.modelPage());
+  assert.match(content,/保存的密钥无法读取，请重新填写/);
+  assert.match(content,/清除已保存凭据/);
+  assert.doesNotMatch(content,/本地服务可留空/);
+  page.settings.model={api_key_configured:false};
+  const empty=JSON.stringify(page.modelPage());
+  assert.match(empty,/本地服务可留空/);
+  assert.doesNotMatch(empty,/保存的密钥无法读取/);
 });
