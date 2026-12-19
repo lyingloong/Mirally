@@ -4,7 +4,7 @@ Run from the repository root:
 
     python tools/check_docs_links.py
 
-External URLs and fenced code blocks are ignored. Repository-internal fragments
+External URLs and literal code blocks are ignored. Repository-internal fragments
 (`other.md#heading` and `#heading`) are resolved against GitHub-style heading
 slugs; repeated headings receive GitHub's `-1`, `-2`, ... suffixes in document
 order. A heading is rendered before GitHub slugs it, so headings containing raw
@@ -23,6 +23,19 @@ checks are skipped and the reason is printed once.
 Upstream kernel and frontend source documentation is not scanned;
 `kernel/dsh/UPSTREAM.md` is an exception because Mirally maintains it and it
 links into product documentation.
+
+Beyond resolving written links, the topic documentation index is checked for
+coverage: `docs/README.md` must link every `*.md` under `docs/architecture`,
+`docs/reference`, `docs/standards`, `docs/design` and `docs/product` directly,
+and `docs/development/README.md` must do the same for `docs/development`. A page
+missing from its index is reported as `docs/README.md -> docs/<sub>/<page>.md`.
+Only entries a reader can actually click count: inline links (a fragment or a
+title is allowed) and reference links whose label resolves through a definition
+on the same index page. HTML comments, fenced code and inline code render
+literally or not at all, images never navigate, and external targets leave the
+docs tree, so none of those counts as an index entry; a definition without any
+reference is not a link either. An index page is not required to link itself.
+This stays offline and reads the same files as the link check.
 """
 
 from __future__ import annotations
@@ -38,8 +51,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SKIP_PARTS = {"node_modules", ".venv", ".git", "output", ".artifacts", "dsh"}
 # The kernel tree is upstream source, but this one file is maintained by Mirally.
 FORCE_CHECK = {ROOT / "kernel" / "dsh" / "UPSTREAM.md"}
-LINK = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 FENCE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
+# Index coverage only sees what the reader is shown, so HTML comments join fenced
+# code in being removed before scanning. The alternation is scanned left to right,
+# so a fence marker inside a comment cannot pair up with a real fence, and vice versa.
+NON_CONTENT = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~", re.DOTALL)
+# Recognize the entire image or reference before scanning subsequent links.
+LINK_DEF = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]+)>?[^\n]*", re.M)
+CONTENT_LINK = re.compile(
+    r"(?P<prefix>\\|!)?\[(?P<label>[^\]\n]*)\]"
+    r"(?:\(\s*<?(?P<target>[^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)"
+    r"|\[(?P<reference>[^\]\n]*)\])?"
+)
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.M)
 # GitHub renders a heading (including inline links/images and HTML) before slugging it.
 HEADING_MARKUP = re.compile(r"<[^>]+>|!?\[[^\]]*\]\([^)]*\)")
@@ -63,6 +86,13 @@ NON_NUMBER_PAGES = {
 }
 NUMBER = re.compile(r"\d+")
 PULL_PATCH = re.compile(r"\d+\.(?:diff|patch)")
+# Index page -> docs sub-trees whose pages it must link directly. Without this the
+# checker only resolves links that were written, so a new page nobody indexes stays
+# invisible: it is reported as a missing `index -> page` problem instead.
+INDEX_PAGES = {
+    "docs/README.md": ("architecture", "reference", "standards", "design", "product"),
+    "docs/development/README.md": ("development",),
+}
 
 
 def _repository_slug(value: str) -> str | None:
@@ -230,13 +260,13 @@ def repository_links(target: str, repository: str | None, root: Path = ROOT) -> 
 
 def check(path: Path, *, root: Path = ROOT,
           anchors: dict[Path, tuple[set[str], bool]] | None = None) -> list[str]:
-    """Relative link and anchor problems in one file; fenced code is ignored."""
-    text = FENCE.sub("", path.read_text(encoding="utf-8"))
+    """Relative link and anchor problems in one file; literal content is ignored."""
+    text = readable_text(path.read_text(encoding="utf-8"))
     cache: dict[Path, tuple[set[str], bool]] = {} if anchors is None else anchors
     repository = git_repository(root)
     missing: list[str] = []
-    for match in LINK.finditer(text):
-        target = match.group(1).strip()
+    for target in link_targets(text, include_images=True):
+        target = target.strip()
         if not target:
             continue
         if target.startswith(("http://", "https://")):
@@ -268,6 +298,140 @@ def check(path: Path, *, root: Path = ROOT,
     return missing
 
 
+def path_key(path: Path) -> str:
+    """Case-insensitive comparison key for a path on this checkout."""
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _strip_code_spans(text: str) -> str:
+    """Drop inline code spans; a span with no matching closer stays literal text.
+
+    Following CommonMark, a span opens at a backtick string and closes only at a
+    backtick string of the same length, so runs around the candidate are checked.
+    """
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i] != "`":
+            out.append(text[i])
+            i += 1
+            continue
+        j = i
+        while j < n and text[j] == "`":
+            j += 1
+        run, close, closed = j - i, i, False
+        while True:
+            close = text.find("`" * run, close + 1)
+            if close == -1:
+                break
+            end = close + run
+            if text[close - 1] != "`" and (end >= n or text[end] != "`"):
+                closed = True
+                break
+            close = end - 1  # inside a longer run; keep looking for an equal-length one
+        if closed:
+            out.append(" ")  # the span's content renders literally, never as a link
+            i = close + run
+        else:
+            out.append("`" * run)
+            i = j
+    return "".join(out)
+
+
+def readable_text(text: str) -> str:
+    """Text outside code blocks, HTML comments and inline code spans.
+
+    These forms render literally (or not at all), so a `[x](y.md)` written inside one
+    of them is not a link the reader can click.
+    """
+    text = NON_CONTENT.sub("", text)
+    # Indented code cannot provide navigation entries or link definitions.
+    text = re.sub(r"^(?: {4}| {0,3}\t)[^\n]*", "", text, flags=re.M)
+    return _strip_code_spans(text)
+
+
+def _label_key(label: str) -> str:
+    """CommonMark compares link labels case-insensitively across collapsed whitespace."""
+    return " ".join(label.split()).casefold()
+
+
+def _reference_target(definitions: dict[str, str], label: str) -> str | None:
+    """The target a reference label resolves to, or None when no such link exists.
+
+    Footnote-style labels (`[^1]`) belong to GFM footnotes, not link references.
+    """
+    label = label.strip()
+    if not label or label.startswith("^"):
+        return None
+    return definitions.get(_label_key(label))
+
+
+def link_targets(text: str, *, include_images: bool = False) -> list[str]:
+    """Resolve inline and reference links without counting reference labels twice."""
+    definitions: dict[str, str] = {}
+    for match in LINK_DEF.finditer(text):
+        label = match.group(1).strip()
+        if label and not label.startswith("^"):
+            definitions.setdefault(_label_key(label), match.group(2))
+    text = LINK_DEF.sub(" ", text)
+    targets: list[str] = []
+    for match in CONTENT_LINK.finditer(text):
+        prefix = match.group("prefix")
+        if prefix == "\\" or (prefix == "!" and not include_images):
+            continue
+        target = match.group("target")
+        if target is None:
+            target = _reference_target(
+                definitions, match.group("reference") or match.group("label")
+            )
+        if target:
+            targets.append(target)
+    return targets
+
+
+def linked_paths(path: Path, root: Path = ROOT) -> set[str]:
+    """Keys of clickable local targets, excluding images and literal content."""
+    targets = link_targets(readable_text(path.read_text(encoding="utf-8")))
+    keys: set[str] = set()
+    for target in targets:
+        target = target.strip()
+        if not target:
+            continue
+        if target.startswith(("http://", "https://", "mailto:", "tel:", "data:")):
+            continue
+        relative = target.partition("#")[0]
+        relative = unquote(relative.replace("\\", "/"))
+        if not relative:
+            continue
+        resolved = (root / relative.lstrip("/")) if relative.startswith("/") else (path.parent / relative)
+        keys.add(path_key(resolved))
+    return keys
+
+
+def index_problems(root: Path = ROOT) -> list[str]:
+    """Index entries missing in `INDEX_PAGES`, as `docs/README.md -> docs/...` items."""
+    problems: list[str] = []
+    for index_name, directories in INDEX_PAGES.items():
+        index = root / index_name
+        if not index.is_file():
+            continue
+        linked = linked_paths(index, root)
+        for name in directories:
+            directory = root / "docs" / name
+            if not directory.is_dir():
+                continue
+            for target in sorted(directory.rglob("*.md")):
+                relative = target.relative_to(root)
+                # An index page does not have to link itself, and skipped trees
+                # (`node_modules/`, the kernel tree, ...) are not topic documentation.
+                if target == index or any(part in SKIP_PARTS for part in relative.parts):
+                    continue
+                if path_key(target) not in linked:
+                    problems.append(f"{index_name} -> {relative.as_posix()}")
+    return problems
+
+
 def collect_problems() -> tuple[list[str], int]:
     """(problems, scanned file count); the running check and the tests share this."""
     problems: list[str] = []
@@ -275,6 +439,7 @@ def collect_problems() -> tuple[list[str], int]:
     anchors: dict[Path, tuple[set[str], bool]] = {}
     for path in files:
         problems.extend(check(path, anchors=anchors))
+    problems.extend(index_problems(ROOT))
     return problems, len(files)
 
 
@@ -287,11 +452,12 @@ def main() -> int:
         )
     problems, files = collect_problems()
     if problems:
-        print(f"{len(problems)} broken relative link(s) or anchor(s):")
+        print(f"{len(problems)} broken relative link(s), anchor(s) or missing index entry(ies):")
         for problem in problems:
             print(f"  {problem}")
         return 1
-    print(f"OK: {files} Markdown files, all relative links and anchors resolve.")
+    print(f"OK: {files} Markdown files, all relative links and anchors resolve; "
+          f"every topic docs page is indexed.")
     return 0
 
 

@@ -87,13 +87,19 @@ jobs:
       - name: Test Python product core
         run: |
           $tests = @(
+            'tests.test_activity_browser',
+            'tests.test_activity_browser_queries',
+            'tests.test_activity_monitor',
             'tests.test_activity_projection',
+            'tests.test_activity_read_surface',
+            'tests.test_companion_geometry',
             'tests.test_delivery_invalidation',
             'tests.test_desktop_surface',
             'tests.test_framework_activity_views',
             'tests.test_framework_calendar',
             'tests.test_framework_capabilities',
             'tests.test_framework_channels',
+            'tests.test_framework_companion_restore',
             'tests.test_framework_conversation_metadata',
             'tests.test_framework_conversation_resolve',
             'tests.test_framework_desktop_controls',
@@ -102,16 +108,23 @@ jobs:
             'tests.test_framework_lifecycle',
             'tests.test_framework_materials',
             'tests.test_framework_memory_replay',
+            'tests.test_framework_model_catalog',
             'tests.test_framework_model_connections',
             'tests.test_framework_notebook',
             'tests.test_framework_product',
             'tests.test_framework_recaps',
+            'tests.test_framework_session_lifecycle',
+            'tests.test_framework_setup_ui',
             'tests.test_framework_weixin_assistant_security',
+            'tests.test_framework_worker_protocol',
             'tests.test_framework_workers',
             'tests.test_memory_recall',
             'tests.test_memory_store',
             'tests.test_memory_synthesis',
-            'tests.test_semantic_pipeline'
+            'tests.test_mirally_speech',
+            'tests.test_semantic_pipeline',
+            'tests.test_stdio_pipe',
+            'tests.test_window_menu'
           )
           .\.venv\Scripts\python.exe -m unittest @tests -v
 
@@ -120,12 +133,14 @@ jobs:
           $tests = @(
             'tests/test_test_dependencies.cjs',
             'tests/test_framework_native_bridge.mjs',
+            'tests/test_framework_browser_lifecycle.mjs',
             'tests/test_framework_ui_races.mjs',
             'tests/test_framework_model_onboarding_ui.mjs',
             'tests/test_framework_model_settings.mjs',
             'tests/test_framework_model_validation_ui.mjs',
             'tests/test_framework_capabilities_settings_ui.mjs',
             'tests/test_framework_messages_ui.mjs',
+            'tests/test_framework_calendar_panel_ui.mjs',
             'tests/test_framework_desktop_boundary.mjs',
             'tests/test_framework_desktop_observation.mjs',
             'tests/test_control_ui_activity.cjs',
@@ -137,6 +152,7 @@ jobs:
             'tests/test_framework_mobile.mjs',
             'tests/test_framework_mobile_ui.mjs',
             'tests/test_framework_weixin_channel.mjs',
+            'tests/test_framework_weixin_ui.mjs',
             'tests/test_framework_weixin_assistant_tools.mjs',
             'tests/test_framework_notebook_tools.mjs',
             'tests/test_framework_notebook_e2e.mjs',
@@ -166,6 +182,12 @@ jobs:
         with:
           python-version: '3.10'
 
+      # The source guard parses every .mjs/.cjs with node --check (README.md: Node 24+).
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
       - name: Select checks for the changed files
         id: scope
         run: python tools/check_ci_scope.py
@@ -173,7 +195,7 @@ jobs:
       - name: Test development workflow tooling
         run: python -m unittest discover -s tests/development -t . -v
 
-      - name: Check sources for conflict markers and Python syntax
+      - name: Check sources for conflict markers, Python and JavaScript syntax
         run: python tools/check_sources.py
 
       - name: Check documentation links

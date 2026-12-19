@@ -36,7 +36,8 @@ test('discovered metadata is advisory, bounded, and never guesses absent capabil
   assert.equal(models.length, 4);
   assert.deepEqual(models[0], {id: 'flash', name: 'flash', input_modalities: ['text', 'image'], context_window: 1000000,
     max_output_tokens: 8192, effort: {supported_levels: ['low', 'high', 'max'], default_level: 'high'}});
-  assert.equal(models[3].name, '优先显示名');
+  assert.equal(models[3].name, '次选名');
+  assert.equal(modelListing({data: [{id: 'named', display_name: '优先显示名', name: '次选名'}]}, true)[0].name, '优先显示名');
   const draft = modelDraft({model_id: 'prior', max_tokens: 12000, image_enabled: true, reasoning_effort: 'medium'});
   const flash = adoptDiscoveredModel(draft, models[0]);
   assert.equal(flash.context_window, '1000000'); assert.equal(flash.max_tokens, '8192');
@@ -121,7 +122,7 @@ test('Anthropic discovery bounds runaway pagination to ten bounded pages', async
   let requests = 0;
   const url = await endpoint(t, (req, res) => {
     requests++;
-    res.end(JSON.stringify({data: Array.from({length: 20}, (_, index) => ({id: `m-${requests}-${index}`})), has_more: true, last_id: 'more'}));
+    res.end(JSON.stringify({data: Array.from({length: 20}, (_, index) => ({id: `m-${requests}-${index}`})), has_more: true, last_id: 'm-' + requests + '-19'}));
   });
   const reply = await discoverProductModels({base_url: url, api_format: 'anthropic-messages', api_key: 'own'}, AbortSignal.timeout(10000));
   assert.equal(requests, 10);
@@ -152,6 +153,21 @@ test('Anthropic discovery falls back once to the bare listing when a gateway rej
   assert.deepEqual(seen, ['/v1/models?limit=1000', '/v1/models']);
   assert.deepEqual(reply.models, [{id: 'solo', name: 'Solo 模型'}]);
   assert.equal(reply.truncated, false);
+});
+
+test('Anthropic discovery reports a partial bare response and repeated cursor', async t => {
+  const seen = [];
+  const url = await endpoint(t, (req, res) => {
+    seen.push(req.url);
+    if (req.url.startsWith('/strict') && req.url.includes('limit=')) {
+      res.writeHead(400); return res.end('pagination rejected');
+    }
+    res.end(JSON.stringify({data: [{id: 'only', display_name: 'Only'}], has_more: true, last_id: 'only'}));
+  });
+  const discover = prefix => discoverProductModels({base_url: url + prefix, api_format: 'anthropic'}, AbortSignal.timeout(1000));
+  assert.equal((await discover('/strict')).truncated, true);
+  assert.equal((await discover('/repeat')).truncated, true);
+  assert.equal(seen.length, 4);
 });
 
 test('Anthropic pagination and fallback failures stay actionable instead of returning a partial list', async t => {
