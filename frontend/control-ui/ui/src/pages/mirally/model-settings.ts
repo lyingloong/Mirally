@@ -1,6 +1,6 @@
 export type ModelSettings = {
   provider?: string; base_url?: string; api_format?: string; model_id?: string;
-  api_key_configured?: boolean; max_tokens?: number; temperature?: number; context_window?: number;
+  api_key_configured?: boolean; api_key_unavailable?: boolean; max_tokens?: number; temperature?: number; context_window?: number;
   image_enabled?: boolean; reasoning_enabled?: boolean; reasoning_effort?: string;
 };
 

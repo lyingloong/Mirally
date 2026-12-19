@@ -202,13 +202,13 @@ export class MirallyBrowserClient {
       if (!page.has_more) break;
       page = await this.http(`/api/sessions?offset=${page.next_offset}`);
     }
+    for (const session of sessions) this.metadataRows.set(session.id, session);
     const settings = await this.rpc('settings.get');
     return sessions.map(session => this.sessionEntry(session, settings));
   }
   private sessionEntry(s: Data, settings: Data) {
     const model = selectedProductModel(settings);
     const defaultConnection = settings.model_routes?.chat ?? 'default';
-    this.metadataRows.set(s.id, s);
     return {...s, key: key(s.id), sessionId: s.session_id, displayName: s.title, label: s.title,
       ...(s.parent_conversation_id ? {parentSessionKey:key(s.parent_conversation_id)} : {}),
       metadataVersion: s.metadata_version, pinnedAt: s.pinned ? s.pinned_at : undefined, archivedAt: s.archived ? s.archived_at : undefined,
@@ -377,6 +377,7 @@ export class MirallyBrowserClient {
         }
         const changed = await this.http(`/api/sessions/${encodeURIComponent(id)}`, {method: 'PATCH', body: JSON.stringify({
           expected_version: p.expectedMetadataVersion ?? observed.metadata_version, patch})});
+        this.metadataRows.set(id, changed);
         const entry = this.sessionEntry(changed, await this.rpc('settings.get'));
         this.emit('sessions.changed', {key: key(id), agentId: 'main', reason: 'metadata'});
         return {ok: true, key: key(id), entry};
@@ -404,6 +405,7 @@ export class MirallyBrowserClient {
         let session = await this.http(parentId ? `/api/sessions/${encodeURIComponent(parentId)}/fork` : "/api/sessions", {method: "POST", body: JSON.stringify({title: p.displayName || p.label || p.title || undefined,
           requestId:p.idempotencyKey, ...(!parentId && initialModel ? {model_selection: initialModel} : {})})});
         if (parentId && initialModel) session = await this.http(`/api/sessions/${encodeURIComponent(session.id)}`,{method:'PATCH',body:JSON.stringify({expected_version:session.metadata_version,patch:{model_selection:initialModel}})});
+        this.metadataRows.set(session.id, session);
         const entry = this.sessionEntry(session, await this.rpc('settings.get'));
         if (p.message || p.attachments?.length) {
           try {

@@ -85,7 +85,7 @@ Windows x64、Python 3.10、Node 24+（含 npm）和 Microsoft Edge WebView2 Run
 
 ## 框架 worker 的 JSON-lines 入站契约
 
-`python -m mirally.framework --root <仓库> --home <产品数据目录>` 是产品 worker：Node 宿主通过 stdin/stdout 的 JSON-lines 驱动它，调度、审批和模型循环都在宿主持有。本节只描述**既有**入站行为，供调用方对接和回归测试使用；实现见 `mirally/framework/__main__.py` 与 `mirally/framework/service.py`。
+`python -m mirally.framework --root <仓库> --home <产品数据目录>` 是产品 worker：Node 宿主通过 stdin/stdout 的 JSON-lines 驱动它，调度、审批和模型循环都在宿主持有。本节描述 worker 入站及启动行为，供调用方对接和回归测试使用；实现见 `mirally/framework/__main__.py` 与 `mirally/framework/service.py`。
 
 - **入站**：stdin 逐行读取，上限 1 MiB（1 048 576 字节，含换行符）。超长行或没有以 `\n` 结尾的最后一行按 `INVALID_REQUEST` 拒绝，不执行任何方法。
 - **请求**：`{"id": <字符串或整数>, "method": "<路由名>", "params": {...}}`。`id` 必须是字符串或整数；布尔、浮点、null、数组、对象都按 `INVALID_REQUEST` 拒绝。`params` 缺省为空对象，非对象按 `INVALID_REQUEST` 拒绝。
@@ -96,16 +96,17 @@ Windows x64、Python 3.10、Node 24+（含 npm）和 Microsoft Edge WebView2 Run
   | --- | --- | --- |
   | 传输/结构错误 | `INVALID_REQUEST` | 非 JSON、非对象、`id` 类型不合法、`method`/`params` 类型不合法、超长或未换行 |
   | 路由与参数错误 | `METHOD_NOT_FOUND`、`INVALID_PARAMS` | 未知路由；缺参、类型不符或校验失败 |
-  | 业务状态错误 | `CONFLICT`、`NOT_FOUND`、`FORBIDDEN`、`SCHEMA_VERSION`、`CHANNEL_UNCONFIGURED` | 产品状态不允许该操作；`message` 可直接展示给用户 |
+  | 业务状态错误 | `CONFLICT`、`NOT_FOUND`、`FORBIDDEN`、`CHANNEL_UNCONFIGURED` | 产品状态不允许该操作；`message` 可直接展示给用户 |
   | 未预期错误 | `INTERNAL_ERROR` | 任何未被映射为 `FrameworkError` 的异常 |
 
-  `INVALID_REQUEST`、`METHOD_NOT_FOUND`、`INVALID_PARAMS`、`CONFLICT`、`NOT_FOUND`、`FORBIDDEN`、`SCHEMA_VERSION` 来自 worker 自身的校验与路由；`CHANNEL_UNCONFIGURED` 等语义错误由具体模块抛出，沿用同一条回执通道。
+  `INVALID_REQUEST`、`METHOD_NOT_FOUND`、`INVALID_PARAMS`、`CONFLICT`、`NOT_FOUND`、`FORBIDDEN` 来自 worker 自身的校验与路由；`CHANNEL_UNCONFIGURED` 等语义错误由具体模块抛出，沿用同一条回执通道。
 - **`INTERNAL_ERROR` 不回显请求**：回执固定为 `{"error": {"code": "INTERNAL_ERROR", "message": "product operation failed"}}`，`id` 照常回填，便于调用方配对。诊断只写 stderr 一行：`framework RPC failed: method=<路由名> <异常类型> <文件:行号:函数名> …`，链式异常按外到内以 `<-` 连接；仓库根内的帧显示为仓库相对路径，根外只显示文件名。该行不含异常消息、请求参数、局部变量与绝对本地路径，长度有界（2000 字符内，低于宿主 sidecar 的 4096 字符切片上限），经宿主 logger 落入 `<home>/logs/host.log`。请求内容、参数和凭据不会出现在回执或 stderr 中。
+- **启动失败**：构造产品状态失败时，在读取任何请求之前输出一行 `{"id": null, "error": {"code", "message"}}`，非零退出；`SCHEMA_VERSION` 表示数据版本不受支持，其他意外错误为 `INTERNAL_ERROR`。启动器通过每次启动专用的一次性报告获得错误，数据版本不兼容时提示升级或使用隔离 `--home`，原库保持原样。
 - **`worker_lock` 单实例**：worker 启动取得 `<home>/framework/worker.lock` 的排他锁（Windows `msvcrt.locking`，其他平台 `fcntl.flock`）。同一 home 上的第二个 worker 在启动阶段失败退出、非零退出码、stdout 无输出，并在 stderr 说明原因；不同 home 互不影响。这样活动、投递和会话状态不会被两个 owner 同时改写。
 
 材料上传与工作区读取共用解析失败回执。解析器之外的意外异常只记录预定义的异常类别，不记录材料名称、原始异常消息或材料内容。
 
-回归测试 `tests/test_framework_worker_protocol.py` 以子进程方式启动真实 worker，按本契约逐条覆盖上面的行、`id`、四类回执、不回显、`INTERNAL_ERROR` 单行诊断和单实例行为；它只观察协议，不替换实现。
+回归测试 `tests/test_framework_worker_protocol.py` 以子进程方式启动真实 worker，覆盖行和 `id` 校验、代表性回执、请求错误诊断、未来 schema 启动失败和单实例行为；它只观察协议，不替换实现。
 
 ## 默认行为
 

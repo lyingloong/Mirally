@@ -101,40 +101,63 @@ def main() -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     controller = None
-    if args.workers:
-        from mirally.framework_workers import WorkerSupervisor
-        controller = WorkerSupervisor(args.root, args.home, args.bridge_url, args.bridge_token)
+    started = False
     try:
-        with worker_lock(args.home), FrameworkService(args.root, args.home, controller=controller) as service:
-            while True:
-                line = sys.stdin.readline(1_048_577)
-                if not line:
-                    break
-                identity = None
-                method: object = None
-                try:
-                    if len(line) > 1_048_576 or not line.endswith("\n"):
-                        raise FrameworkError("INVALID_REQUEST", "request must be a newline-terminated JSON object under 1 MiB")
-                    request = json.loads(line)
-                    if not isinstance(request, dict):
-                        raise FrameworkError("INVALID_REQUEST", "request must be an object")
-                    identity = request.get("id")
-                    if not isinstance(identity, (str, int)) or isinstance(identity, bool):
-                        raise FrameworkError("INVALID_REQUEST", "id must be a string or integer")
-                    method = request.get("method")
-                    result = service.call(method, request.get("params", {}))
-                    response = {"id": identity, "result": result}
-                except (json.JSONDecodeError, UnicodeError):
-                    response = {"id": identity, "error": {"code": "INVALID_REQUEST", "message": "invalid JSON"}}
-                except FrameworkError as error:
-                    response = {"id": identity, "error": {"code": error.code, "message": str(error)}}
-                except Exception as error:
-                    # Never echo request payloads or credentials into an HTTP error.
-                    print(rpc_diagnostic(method, error, root), file=sys.stderr, flush=True)
-                    response = {"id": identity, "error": {"code": "INTERNAL_ERROR", "message": "product operation failed"}}
-                print(json.dumps(response, ensure_ascii=False, allow_nan=False), flush=True)
+        with worker_lock(args.home):
+            if args.workers:
+                from mirally.framework_workers import WorkerSupervisor
+                controller = WorkerSupervisor(args.root, args.home, args.bridge_url, args.bridge_token)
+            try:
+                service = FrameworkService(args.root, args.home, controller=controller)
+            except Exception:
+                if controller is not None:
+                    try:
+                        controller.close()
+                    except Exception as cleanup_error:
+                        print(rpc_diagnostic('startup.cleanup', cleanup_error, root), file=sys.stderr, flush=True)
+                raise
+            started = True
+            with service:
+                while True:
+                    line = sys.stdin.readline(1_048_577)
+                    if not line:
+                        break
+                    identity = None
+                    method: object = None
+                    try:
+                        if len(line) > 1_048_576 or not line.endswith("\n"):
+                            raise FrameworkError("INVALID_REQUEST", "request must be a newline-terminated JSON object under 1 MiB")
+                        request = json.loads(line)
+                        if not isinstance(request, dict):
+                            raise FrameworkError("INVALID_REQUEST", "request must be an object")
+                        identity = request.get("id")
+                        if not isinstance(identity, (str, int)) or isinstance(identity, bool):
+                            raise FrameworkError("INVALID_REQUEST", "id must be a string or integer")
+                        method = request.get("method")
+                        result = service.call(method, request.get("params", {}))
+                        response = {"id": identity, "result": result}
+                    except (json.JSONDecodeError, UnicodeError):
+                        response = {"id": identity, "error": {"code": "INVALID_REQUEST", "message": "invalid JSON"}}
+                    except FrameworkError as error:
+                        response = {"id": identity, "error": {"code": error.code, "message": str(error)}}
+                    except Exception as error:
+                        # Never echo request payloads or credentials into an HTTP error.
+                        print(rpc_diagnostic(method, error, root), file=sys.stderr, flush=True)
+                        response = {"id": identity, "error": {"code": "INTERNAL_ERROR", "message": "product operation failed"}}
+                    print(json.dumps(response, ensure_ascii=False, allow_nan=False), flush=True)
     except WorkerLockBusy as error:
         print(error, file=sys.stderr, flush=True)
+        return 1
+    except Exception as error:
+        if started:
+            raise
+        if isinstance(error, FrameworkError):
+            code, message = error.code, str(error)
+            print("framework startup failed: " + code, file=sys.stderr, flush=True)
+        else:
+            code, message = "INTERNAL_ERROR", "product startup failed"
+            print(rpc_diagnostic("startup", error, root), file=sys.stderr, flush=True)
+        print(json.dumps({"id": None, "error": {"code": code, "message": message}}, ensure_ascii=False), flush=True)
         return 1
     return 0
 
