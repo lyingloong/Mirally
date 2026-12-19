@@ -1,6 +1,14 @@
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 
+/** A worker failed before accepting requests. */
+export class ProductStartupError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
 /** Owned JSONL request/reply process. Broken or timed-out transports reject pending calls. */
 export class ProductSidecar {
   constructor({python, root, home, logger, bridgeUrl, bridgeToken, requestTimeoutMs = 30_000}) {
@@ -11,6 +19,7 @@ export class ProductSidecar {
   }
 
   async start() {
+    this.starting = true;
     const args = ['-m', 'mirally.framework', '--root', this.root, '--home', this.home];
     if (this.bridgeUrl) args.push('--workers', '--bridge-url', this.bridgeUrl, '--bridge-token', this.bridgeToken);
     this.child = spawn(this.python, args, {
@@ -23,6 +32,12 @@ export class ProductSidecar {
       let frame;
       try { frame = JSON.parse(line); }
       catch { return this.fail(new Error('Product sidecar emitted invalid JSON')); }
+      if (this.starting && frame?.id === null && frame.error
+          && typeof frame.error.code === 'string' && typeof frame.error.message === 'string'
+          && ['SCHEMA_VERSION', 'INTERNAL_ERROR'].includes(frame.error.code)) {
+        this.startupError ??= new ProductStartupError(frame.error.code, frame.error.message);
+        return;
+      }
       const pending = this.pending.get(String(frame.id));
       if (!pending) return;
       this.pending.delete(String(frame.id));
@@ -36,8 +51,18 @@ export class ProductSidecar {
     this.child.stderr.setEncoding('utf8');
     this.child.stderr.on('data', data => this.logger.warn(`Product sidecar: ${data.slice(0, 4096).trim()}`));
     this.child.on('error', error => this.fail(error));
-    this.child.on('exit', (code, signal) => this.fail(new Error(`Product sidecar exited (${code ?? signal})`)));
-    return this.request('system.status', {});
+    // close follows stdout EOF, so the final startup frame cannot race the exit event.
+    this.child.on('close', (code, signal) => {
+      if (!this.closed) this.fail(this.startupError ?? new Error('Product sidecar exited (' + (code ?? signal) + ')'));
+    });
+    this.child.stdin.on('error', error => {
+      if (!this.starting && !this.closed) this.fail(error);
+    });
+    try {
+      const status = await this.request('system.status', {});
+      this.startupError = undefined;
+      return status;
+    } finally { this.starting = false; }
   }
 
   request(method, params = {}) {
@@ -50,7 +75,7 @@ export class ProductSidecar {
       }, this.requestTimeoutMs);
       this.pending.set(id, {resolve, reject, timer});
       this.child.stdin.write(JSON.stringify({id, method, params}) + '\n', 'utf8', error => {
-        if (!error) return;
+        if (!error || this.starting) return;
         clearTimeout(timer);
         this.pending.delete(id);
         reject(error);

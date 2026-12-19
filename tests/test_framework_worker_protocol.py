@@ -8,7 +8,7 @@ the replies documented in ``docs/architecture/overview.md`` under
 * exactly one JSON line out per accepted request line; stdin EOF -> exit 0;
 * ``id`` must be a string or integer; malformed input -> ``INVALID_REQUEST``;
 * business failures pass through their ``FrameworkError`` code (``METHOD_NOT_FOUND``,
-  ``INVALID_PARAMS``, ``CONFLICT``, ``FORBIDDEN``, ``SCHEMA_VERSION``) and keep ``id``;
+  ``INVALID_PARAMS``, ``CONFLICT``, ``FORBIDDEN``) and keep ``id``;
 * unexpected failures -> ``INTERNAL_ERROR`` that does not echo the request; stderr gets
   one bounded ``framework RPC failed:`` line naming the route, the exception types and
   ``file:line:function`` frames, but never request values, credentials or absolute paths;
@@ -269,6 +269,28 @@ class WorkerProtocolProbe(unittest.TestCase):
             self.assertNotIn(leak, stderr, f"stderr must not contain {leak!r}")
 
     # -- one worker per home ------------------------------------------------
+    def test_future_schema_reports_a_startup_failure_without_mutation(self):
+        db = self.home / "framework" / "product.sqlite3"
+        db.parent.mkdir(parents=True)
+        connection = sqlite3.connect(db)
+        try:
+            connection.execute("PRAGMA user_version=999")
+        finally:
+            connection.close()
+        before = db.read_bytes()
+        process = self.start()
+        code, stdout, stderr = self.finish(process)
+        self.assertNotEqual(code, 0)
+        lines = stdout.splitlines()
+        self.assertEqual(len(lines), 1)
+        frame = json.loads(lines[0])
+        self.assertIsNone(frame["id"])
+        self.assertEqual(frame["error"]["code"], "SCHEMA_VERSION")
+        self.assertTrue(frame["error"]["message"])
+        self.assertIn("SCHEMA_VERSION", stderr)
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(db.read_bytes(), before)
+
     def test_second_worker_on_the_same_home_refuses_to_start(self):
         first = self.start()
         self.exchange(first, json_line({"id": 1, **STATUS}))

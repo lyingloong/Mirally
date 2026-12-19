@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tempfile
+import json
 import time
 import unittest
 from unittest.mock import patch
@@ -11,7 +12,7 @@ import yaml
 
 from mirally.framework.service import FrameworkError, FrameworkService
 from mirally.framework_workers import WorkerSupervisor
-from mirally.framework_host import product_home, discover_node
+from mirally.framework_host import product_home, discover_node, read_startup_error, SCHEMA_STARTUP_MESSAGE
 
 
 class RetiredHostOperationsTests(unittest.TestCase):
@@ -38,6 +39,25 @@ class RetiredHostOperationsTests(unittest.TestCase):
 
 
 class WorkerAndLauncherTests(unittest.TestCase):
+    def test_startup_error_report_is_one_shot_and_validated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "startup-error.json"
+            self.assertIsNone(read_startup_error(report))
+            for payload, expected in (
+                ({"code": "SCHEMA_VERSION", "message": "unsupported product database schema"}, SCHEMA_STARTUP_MESSAGE),
+                ({"code": "SCHEMA_VERSION"}, None),
+                ({"code": "OTHER", "message": "technical"}, None),
+                ([], None),
+            ):
+                with self.subTest(payload=payload):
+                    report.write_text(json.dumps(payload), encoding="utf-8")
+                    self.assertEqual(read_startup_error(report), expected)
+                    self.assertFalse(report.exists())
+            report.write_text("bad JSON", encoding="utf-8")
+            self.assertIsNone(read_startup_error(report))
+            self.assertFalse(report.exists())
+            self.assertIn("--home", SCHEMA_STARTUP_MESSAGE)
+
     def test_profiles_are_owned_and_never_select_machine_legacy_defaults(self):
         with tempfile.TemporaryDirectory(prefix="mirally paths 中文 ") as directory:
             home = Path(directory) / "product home"

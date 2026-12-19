@@ -9,7 +9,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync, existsSync, realpathSync} from 'node:fs';
 import {readFile, realpath} from 'node:fs/promises';
 import {resolve, join, extname, sep} from 'node:path';
-import {ProductSidecar} from './sidecar.mjs';
+import {ProductSidecar, ProductStartupError} from './sidecar.mjs';
 import {ProductModels, resolveProductConnection} from './models.mjs';
 import {discoverProductModels} from './model-probe.mjs';
 import {ProductMaterials} from './materials.mjs';
@@ -186,7 +186,19 @@ export class MirallyProduct extends Service {
       for (const handle of this.handles.values()) handle.agent.cancel({kind: 'hook', reason: 'Product state unavailable'});
       this.broadcast('error', {code: 'sidecar_unavailable', text: error.message});
     };
-    await this.sidecar.start();
+    try {
+      await this.sidecar.start();
+    } catch (error) {
+      const report = process.env.MIRALLY_STARTUP_ERROR_PATH;
+      if (report && error instanceof ProductStartupError) {
+        try {
+          writeFileSync(report, JSON.stringify({code: error.code, message: error.message}), {flag: 'wx', mode: 0o600});
+        } catch {
+          this.ctx.logger.warn('Unable to write one-shot startup error report');
+        }
+      }
+      throw error;
+    }
     await this.refreshModels();
     this.nativeRuntime.install();
     this.nativeInteractions = installNativeInteractions(this);
