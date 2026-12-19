@@ -1304,6 +1304,10 @@ export class MirallyProduct extends Service {
       return json(response, 201, this.summary(result.conversation));
     }
     const metadataPath = /^\/api\/sessions\/([^/]+)$/.exec(pathname);
+    if (metadataPath && request.method === 'GET') {
+      const id = decodeURIComponent(metadataPath[1]);
+      return json(response, 200, this.summary(await this.conversation(id)));
+    }
     const forkPath = /^\/api\/sessions\/([^/]+)\/fork$/.exec(pathname);
     if (forkPath && request.method === 'POST')
       return json(response, 201, await this.nativeRuntime.fork(decodeURIComponent(forkPath[1]), await body(request)));

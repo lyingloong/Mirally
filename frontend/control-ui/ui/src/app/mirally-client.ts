@@ -202,11 +202,14 @@ export class MirallyBrowserClient {
       if (!page.has_more) break;
       page = await this.http(`/api/sessions?offset=${page.next_offset}`);
     }
+    for (const session of sessions) this.metadataRows.set(session.id, session);
     const settings = await this.rpc('settings.get');
+    return sessions.map(session => this.sessionEntry(session, settings));
+  }
+  private sessionEntry(s: Data, settings: Data) {
     const model = selectedProductModel(settings);
     const defaultConnection = settings.model_routes?.chat ?? 'default';
-    for (const session of sessions) this.metadataRows.set(session.id, session);
-    return sessions.map((s: Data) => ({...s, key: key(s.id), sessionId: s.session_id, displayName: s.title, label: s.title,
+    return {...s, key: key(s.id), sessionId: s.session_id, displayName: s.title, label: s.title,
       ...(s.parent_conversation_id ? {parentSessionKey:key(s.parent_conversation_id)} : {}),
       metadataVersion: s.metadata_version, pinnedAt: s.pinned ? s.pinned_at : undefined, archivedAt: s.archived ? s.archived_at : undefined,
       // The retained UI separates display policy from generation effort. Allow
@@ -215,7 +218,22 @@ export class MirallyBrowserClient {
       reasoningLevel: 'on', agentId: "main", kind: "direct", updatedAt: s.updated_at, hasActiveRun: s.status === "running", activeRunIds: [...new Set([...(s.active_command_ids || []), ...this.activeRuns(s.id)])],
       backgroundJobCount: typeof s.background_job_count === 'number' ? s.background_job_count : undefined,
       modelProvider: modelProvider(s.model_selection?.connection_id ?? defaultConnection), model: s.model_selection?.model_id ?? model.model_id,
-      modelOverrideSource: s.model_selection ? 'user' : null}));
+      modelOverrideSource: s.model_selection ? 'user' : null};
+  }
+  private async sessionSummary(id: string): Promise<Data | null> {
+    try {
+      const summary = await this.http('/api/sessions/' + encodeURIComponent(id));
+      this.metadataRows.set(id, summary);
+      return summary;
+    } catch (error) {
+      if ((error as {code?: string})?.code !== 'conversation_not_found') throw error;
+      this.metadataRows.delete(id);
+      return null;
+    }
+  }
+  private async session(id: string): Promise<Data | null> {
+    const summary = await this.sessionSummary(id);
+    return summary ? this.sessionEntry(summary, await this.rpc('settings.get')) : null;
   }
   private message(message: Data) { return {id: message.id, role: message.role, timestamp: message.time, __mirally: message.__mirally,
     ...(['desktop', 'weixin', 'mobile', 'schedule'].includes(message.input_origin) && message.role === 'user' ? {input_origin: message.input_origin} : {}),
@@ -225,7 +243,7 @@ export class MirallyBrowserClient {
       || message.role === 'toolResult' && ['toolcall', 'toolresult'].includes(block.type)
       || message.role === 'user' && ['image', 'attachment', 'attachment_error'].includes(block.type)).map(historyMedia) : [{type: "text", text: message.text || ""}], stopReason: message.stopReason ?? "stop"}; }
   private async history(id: string): Promise<Data> {
-    const session = (await this.sessions()).find((item: Data) => identity(item.key) === id);
+    const session = await this.session(id);
     if (!session) return {sessionKey: key(id), messages: [], sessionId: undefined, hasMore: false};
     const result = await this.http(`/api/sessions/${encodeURIComponent(id)}/history`);
     return {sessionKey: key(id), sessionId: session.sessionId, sessionInfo:session, messages: result.messages.map(this.message), hasMore: false,
@@ -344,7 +362,7 @@ export class MirallyBrowserClient {
       case 'sessions.patch': {
         if (!this.supportsSessionPatch(p)) throw new Error('当前 Mirally 不支持此对话设置；本次未修改。');
         if (p.agentId && p.agentId !== 'main') throw new Error('当前 Mirally 仅支持主伙伴的对话。');
-        if (!this.metadataRows.has(id)) await this.sessions();
+        if (!this.metadataRows.has(id)) await this.sessionSummary(id);
         const observed = this.metadataRows.get(id);
         if (!observed) throw new Error('会话不存在，请刷新。');
         if (p.expectedSessionId && p.expectedSessionId !== observed.session_id) throw new Error('会话已变更，请刷新后重试。');
@@ -357,14 +375,15 @@ export class MirallyBrowserClient {
           if (Object.hasOwn(patch, 'title') && patch.title !== title) throw new Error('title 和 label 不能指定不同名称。');
           patch.title = title;
         }
-        await this.http(`/api/sessions/${encodeURIComponent(id)}`, {method: 'PATCH', body: JSON.stringify({
+        const changed = await this.http(`/api/sessions/${encodeURIComponent(id)}`, {method: 'PATCH', body: JSON.stringify({
           expected_version: p.expectedMetadataVersion ?? observed.metadata_version, patch})});
-        const entry = (await this.sessions()).find((s: Data) => identity(s.key) === id);
+        this.metadataRows.set(id, changed);
+        const entry = this.sessionEntry(changed, await this.rpc('settings.get'));
         this.emit('sessions.changed', {key: key(id), agentId: 'main', reason: 'metadata'});
         return {ok: true, key: key(id), entry};
       }
-      case "sessions.describe": return {session: (await this.sessions()).find((s: Data) => identity(s.key) === id) || null};
-      case "sessions.get": case "sessions.resolve": { const session = (await this.sessions()).find((s: Data) => identity(s.key) === id); if (!session) { if (p.allowMissing) return {ok:false}; throw new Error("会话不存在"); } return {ok:true, key: session.key, entry: session, sessionId: session.sessionId, agentId:"main"}; }
+      case "sessions.describe": return {session: await this.session(id)};
+      case "sessions.get": case "sessions.resolve": { const session = await this.session(id); if (!session) { if (p.allowMissing) return {ok:false}; throw new Error("会话不存在"); } return {ok:true, key: session.key, entry: session, sessionId: session.sessionId, agentId:"main"}; }
       case 'sessions.fork': return this.dispatch('sessions.create',{...p,fork:true,parentSessionKey:p.parentSessionKey || p.sessionKey || p.key});
       case 'sessions.compact': {
         const result=await this.http(`/api/sessions/${encodeURIComponent(id)}/native/commands`,{method:'POST',body:JSON.stringify({line:'/compact'})});
@@ -383,10 +402,11 @@ export class MirallyBrowserClient {
           else if (p.parentSessionId) parentId=(await this.sessions()).find((s:Data)=>s.sessionId===p.parentSessionId)?.id;
           if (!parentId) throw new Error('请选择要分叉的来源会话。');
         }
-        const session = await this.http(parentId ? `/api/sessions/${encodeURIComponent(parentId)}/fork` : "/api/sessions", {method: "POST", body: JSON.stringify({title: p.displayName || p.label || p.title || undefined,
+        let session = await this.http(parentId ? `/api/sessions/${encodeURIComponent(parentId)}/fork` : "/api/sessions", {method: "POST", body: JSON.stringify({title: p.displayName || p.label || p.title || undefined,
           requestId:p.idempotencyKey, ...(!parentId && initialModel ? {model_selection: initialModel} : {})})});
-        if (parentId && initialModel) await this.http(`/api/sessions/${encodeURIComponent(session.id)}`,{method:'PATCH',body:JSON.stringify({expected_version:session.metadata_version,patch:{model_selection:initialModel}})});
-        const entry = (await this.sessions()).find((s: Data) => identity(s.key) === session.id);
+        if (parentId && initialModel) session = await this.http(`/api/sessions/${encodeURIComponent(session.id)}`,{method:'PATCH',body:JSON.stringify({expected_version:session.metadata_version,patch:{model_selection:initialModel}})});
+        this.metadataRows.set(session.id, session);
+        const entry = this.sessionEntry(session, await this.rpc('settings.get'));
         if (p.message || p.attachments?.length) {
           try {
             const sent = await this.dispatch("chat.send", {...p, sessionKey: key(session.id), message: p.message});
