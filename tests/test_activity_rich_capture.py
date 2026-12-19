@@ -11,7 +11,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -506,6 +506,22 @@ class RichCaptureTests(unittest.TestCase):
             finally:
                 sensor.close()
 
+    def test_clipboard_worker_failure_persists_a_protocol_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            clipboard = WindowsClipboardSource()
+            clipboard.available = True
+            sensor = self.sensor(Path(directory), clipboard_source=clipboard)
+            try:
+                sensor.record_foreground(sensor.source.snapshot)
+                with patch("mirally.platform.activity.worker_call.subprocess.Popen", side_effect=OSError("fixture")):
+                    sensor.record_input_event({"type":"clipboard_changed", "sequence":7, "hwnd":101, "pid":201})
+                row = sensor.store.query(kinds=["clipboard_content"])[0]
+                self.assertEqual(row.quality, "unavailable")
+                self.assertEqual(tuple(row.missing_reasons), ("worker_start",))
+                self.assertNotIn("text", row.payload)
+            finally:
+                sensor.close()
+
     def test_continuous_capture_dedup_and_changed_frame_persist(self):
         with tempfile.TemporaryDirectory() as directory:
             visual = FakeCapture()
@@ -612,11 +628,11 @@ class RichCaptureTests(unittest.TestCase):
             source = WindowsNativeOCRSource()
             source.available = True
             with patch("mirally.platform.activity.ocr.sys.platform", "win32"), \
-                 patch("mirally.platform.activity.ocr.subprocess.run") as run:
-                run.return_value = subprocess.CompletedProcess([], 0, '{"status":"ok","text":"\\u4e2d"}', "")
+                 patch("mirally.platform.activity.worker_call.subprocess.Popen") as run:
+                run.return_value = Mock(returncode=0, communicate=Mock(return_value=('{"status":"ok","text":"\u4e2d"}'.encode('utf-8'), b"")))
                 self.assertEqual(source.recognize(path).text, "\u4e2d")
                 self.assertEqual(run.call_args.kwargs["env"]["PYTHONIOENCODING"], "utf-8")
-                run.return_value = subprocess.CompletedProcess([], 1, '{"status":"ok"}', "UnicodeEncodeError")
+                run.return_value = Mock(returncode=1, communicate=Mock(return_value=(b'{"status":"ok"}', b"UnicodeEncodeError")))
                 result = source.recognize(path)
                 self.assertEqual(result.status, "error")
                 self.assertEqual(result.missing_reasons, ("worker_output_encoding",))
@@ -852,7 +868,8 @@ class RichCaptureTests(unittest.TestCase):
                 sensor.close()
 
     def test_isolated_clipboard_timeout_is_bounded(self):
-        with patch("mirally.platform.activity.clipboard.subprocess.run", side_effect=subprocess.TimeoutExpired("fixture", 1)):
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=Mock(
+                    communicate=Mock(side_effect=[subprocess.TimeoutExpired("fixture", 1), ("", "")]))):
             source = WindowsClipboardSource()
             source.available = True
             self.assertEqual(source.read()["status"],"timeout")

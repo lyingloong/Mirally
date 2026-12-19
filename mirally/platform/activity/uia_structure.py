@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
+
+from .worker_call import call_worker
 
 
 @dataclass(frozen=True)
@@ -75,43 +75,26 @@ class WindowsUIASource:
             "--max-nodes",
             str(int(max_nodes)),
         ]
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if include_content:
             command.extend(["--content", "--max-text-chars", str(max_text_chars)])
-        try:
-            process = subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=creationflags,
-            )
-        except (OSError, ValueError) as error:
-            return UIAStructureResult("unavailable", missing_reasons=("worker_start", type(error).__name__))
-        try:
-            output, _ = process.communicate(timeout=max(0.1, timeout_ms / 1000.0))
-        except subprocess.TimeoutExpired:
-            process.kill()
-            try:
-                process.communicate(timeout=0.5)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+        call = call_worker(command, timeout_ms)
+        if call.kind == "start_failure":
+            return UIAStructureResult("unavailable", missing_reasons=("worker_start", call.error_type))
+        if call.kind == "timeout":
             return UIAStructureResult("timeout", missing_reasons=("worker_deadline",))
-        if process.returncode != 0:
+        if call.kind == "exit":
             return UIAStructureResult("unavailable", missing_reasons=("worker_exit",))
+        if call.kind == "invalid":
+            return UIAStructureResult("unavailable", missing_reasons=("invalid_worker_response",))
+        value = call.payload
         try:
-            value = json.loads(output or "{}")
-            if not isinstance(value, dict):
-                raise ValueError("invalid UIA envelope")
+            status = str(value.get("status", "unavailable"))
             roles = {
                 str(key): max(0, int(count))
                 for key, count in (value.get("role_counts") or {}).items()
             }
             return UIAStructureResult(
-                status=str(value.get("status", "unavailable")),
+                status=status,
                 node_count=max(0, int(value.get("node_count", 0))),
                 role_counts=roles,
                 max_depth=max(0, int(value.get("max_depth", 0))),
@@ -130,13 +113,13 @@ class WindowsUIASource:
                         },
                         **({"scope_excluded": str(node["scope_excluded"])} if "scope_excluded" in node else {}),
                     }
-                    for node in (value.get("nodes") or ())
+                    for node in (value.get("nodes") or ()) if status == "ok"
                     if isinstance(node, Mapping)
                 ),
-                focused_control=dict(value.get("focused_control") or {}) if include_content else {},
+                focused_control=dict(value.get("focused_control") or {}) if include_content and status == "ok" else {},
                 focus_status=str(value.get("focus_status", "unknown")) if include_content else "content_disabled",
                 content_enabled=include_content,
                 capture_scope=dict(value.get("capture_scope") or {}),
             )
-        except (TypeError, ValueError, json.JSONDecodeError):
+        except (TypeError, ValueError, AttributeError):
             return UIAStructureResult("unavailable", missing_reasons=("invalid_worker_response",))

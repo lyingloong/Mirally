@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import subprocess
 import sys
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlsplit
+
+from .worker_call import call_worker
 
 
 _BROWSER_NAMES = {
@@ -114,40 +114,22 @@ class WindowsBrowserURLSource:
             "--max-nodes",
             str(max(1, min(2_000, int(max_nodes)))),
         ]
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        try:
-            process = subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=creationflags,
-            )
-        except (OSError, ValueError) as error:
-            return BrowserURLResult("unavailable", missing_reasons=("worker_start", type(error).__name__))
-        try:
-            output, _ = process.communicate(timeout=max(0.1, timeout_ms / 1000.0))
-        except subprocess.TimeoutExpired:
-            process.kill()
-            try:
-                process.communicate(timeout=0.5)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+        call = call_worker(command, timeout_ms)
+        if call.kind == "start_failure":
+            return BrowserURLResult("unavailable", missing_reasons=("worker_start", call.error_type))
+        if call.kind == "timeout":
             return BrowserURLResult("timeout", missing_reasons=("worker_deadline",))
-        if process.returncode != 0:
+        if call.kind == "exit":
             return BrowserURLResult("unavailable", missing_reasons=("worker_exit",))
+        if call.kind == "invalid":
+            return BrowserURLResult("unavailable", missing_reasons=("invalid_worker_response",))
+        value = call.payload
         try:
-            value = json.loads(output or "{}")
-            if not isinstance(value, dict):
-                raise ValueError("worker response must be a mapping")
             status = str(value.get("status", "unavailable"))
-            url = normalize_browser_url(value.get("url"))
+            url = normalize_browser_url(value.get("url")) if status == "ok" else None
             reasons = tuple(str(item) for item in value.get("missing_reasons", ()))
             duration_ms = max(0, int(value.get("duration_ms", 0)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, AttributeError):
             return BrowserURLResult("unavailable", missing_reasons=("invalid_worker_response",))
         if status == "ok" and url is None:
             return BrowserURLResult("not_found", missing_reasons=reasons or ("invalid_url",))
