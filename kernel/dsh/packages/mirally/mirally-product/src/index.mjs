@@ -189,6 +189,7 @@ export class MirallyProduct extends Service {
     try {
       await this.sidecar.start();
     } catch (error) {
+      if (error instanceof ProductStartupError) process.stderr.write('Mirally product startup failed: ' + error.code + '\n');
       const report = process.env.MIRALLY_STARTUP_ERROR_PATH;
       if (report && error instanceof ProductStartupError) {
         try {

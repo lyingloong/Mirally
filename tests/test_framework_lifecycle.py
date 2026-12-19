@@ -4,6 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 import json
+import sqlite3
+import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -57,6 +60,28 @@ class WorkerAndLauncherTests(unittest.TestCase):
             self.assertIsNone(read_startup_error(report))
             self.assertFalse(report.exists())
             self.assertIn("--home", SCHEMA_STARTUP_MESSAGE)
+
+    def test_real_headless_rejects_future_schema_with_actionable_message(self):
+        root = Path(__file__).resolve().parents[1]
+        if not (root / "kernel/dsh/packages/core/agent/lib/index.js").is_file() or not (root / "frontend/control-ui/dist/.mirally-build.json").is_file():
+            self.skipTest("requires prepared Mirally kernel and frontend")
+        with tempfile.TemporaryDirectory(prefix="mirally-future-schema-") as directory:
+            home = Path(directory)
+            database = home / "framework/product.sqlite3"
+            database.parent.mkdir()
+            connection = sqlite3.connect(database)
+            try:
+                connection.execute("PRAGMA user_version=999")
+            finally:
+                connection.close()
+            before = database.read_bytes()
+            result = subprocess.run([sys.executable, "-X", "utf8", "-m", "mirally", "--headless",
+                                     "--test-mode", "--home", str(home)], cwd=root, capture_output=True,
+                                    text=True, encoding="utf-8", timeout=100)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stderr.strip(), SCHEMA_STARTUP_MESSAGE)
+            self.assertEqual(database.read_bytes(), before)
+            self.assertIn("SCHEMA_VERSION", (home / "logs/host.log").read_text(encoding="utf-8"))
 
     def test_profiles_are_owned_and_never_select_machine_legacy_defaults(self):
         with tempfile.TemporaryDirectory(prefix="mirally paths 中文 ") as directory:

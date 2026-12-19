@@ -5,6 +5,7 @@ import {createInterface} from 'node:readline';
 export class ProductStartupError extends Error {
   constructor(code, message) {
     super(message);
+    this.name = 'ProductStartupError';
     this.code = code;
   }
 }
@@ -34,7 +35,7 @@ export class ProductSidecar {
       catch { return this.fail(new Error('Product sidecar emitted invalid JSON')); }
       if (this.starting && frame?.id === null && frame.error
           && typeof frame.error.code === 'string' && typeof frame.error.message === 'string'
-          && ['SCHEMA_VERSION', 'INTERNAL_ERROR'].includes(frame.error.code)) {
+          && /^[A-Z][A-Z0-9_]{0,63}$/.test(frame.error.code)) {
         this.startupError ??= new ProductStartupError(frame.error.code, frame.error.message);
         return;
       }
