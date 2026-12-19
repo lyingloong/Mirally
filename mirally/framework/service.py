@@ -1403,11 +1403,18 @@ class FrameworkService:
             ORDER BY d.created_at DESC,d.id DESC LIMIT ?""", (*values, limit + 1)).fetchall()
         items = []
         for row in rows[:limit]:
-            owner = self._record("commitments" if row["kind"] == "commitment" else "initiatives", row["reference_id"])
+            is_reminder = row["kind"] == "commitment"
+            owner = self._record("commitments" if is_reminder else "initiatives", row["reference_id"])
             withdrawn = bool(self._source_reasons(owner["sources"]))
-            items.append({**dict(row), "title": "已撤回的联系" if withdrawn else owner["title"],
-                          "body": "" if withdrawn else owner["body"], "withdrawn": withdrawn,
-                          "conversation_id": owner["conversation_id"]})
+            item = {**dict(row), "title": "已撤回的联系" if withdrawn else owner["title"],
+                    "body": "" if withdrawn else owner["body"], "withdrawn": withdrawn,
+                    "conversation_id": owner["conversation_id"]}
+            # The contact basis reaches the inbox only for the contact itself:
+            # reminders own no reason, and a withdrawn contact shows neither
+            # body nor basis.
+            if not is_reminder and not withdrawn:
+                item["reason"] = owner["reason"]
+            items.append(item)
         return {"items": items, "next_cursor": items[-1]["delivery_id"] if len(rows) > limit else None}
 
     def inbox_ack(self, delivery_id: str, state: str = "read") -> dict[str, Any]:
