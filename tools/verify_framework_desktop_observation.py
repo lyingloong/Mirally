@@ -23,6 +23,7 @@ WS_CHILD_VISIBLE = 0x50000000
 WS_TABSTOP = 0x00010000
 EDIT_STYLE = 0x00800000 | WS_TABSTOP | 0x80  # WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL
 ES_PASSWORD = 0x20
+BS_AUTORADIOBUTTON = 0x00000009
 
 LRESULT = ctypes.c_ssize_t
 WINDOW_PROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
@@ -126,8 +127,12 @@ class DesktopFixture:
             self.edit = self._child("EDIT", "original", 30, 49, 370, 28, style=EDIT_STYLE)
             self._child("STATIC", "Fixture password", 30, 92, 170, 20)
             self.password = self._child("EDIT", FIXTURE_PASSWORD, 30, 116, 370, 28, style=EDIT_STYLE | ES_PASSWORD)
+            self.radio = self._child(
+                "BUTTON", "Daily fixture", 30, 150, 180, 24,
+                style=WS_TABSTOP | BS_AUTORADIOBUTTON, control_id=102,
+            )
             self.button = self._child(
-                "BUTTON", BUTTON_NAME, 30, 167, 155, 31, style=WS_TABSTOP, control_id=BUTTON_ID,
+                "BUTTON", BUTTON_NAME, 30, 190, 155, 31, style=WS_TABSTOP, control_id=BUTTON_ID,
             )
             # SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE.
             if not self.user.SetWindowPos(self.hwnd, None, 0, 0, 0, 0, 0x53):
@@ -264,6 +269,12 @@ def main():
         call_helper(fixture, "action", changed, rejected=True)
         assert fixture.text(fixture.edit) == FIXTURE_VALUE
 
+        selectable, = [target for target in snapshot["targets"]
+                       if target["name"] == "Daily fixture" and "select" in target["actions"]]
+        selected = {"window": snapshot["window"], "target": selectable, "operation": "select"}
+        selected_receipt = call_helper(fixture, "action", selected)
+        assert selected_receipt["status"] == "verified", selected_receipt
+
         trigger = {"window": snapshot["window"], "target": button, "operation": "invoke"}
         receipt = call_helper(fixture, "action", trigger)
         assert receipt["status"] in {"sent", "verified"}, receipt
@@ -286,7 +297,7 @@ def main():
             unmark_mirally_window(fixture.hwnd)
 
         assert fixture.user.GetForegroundWindow() != fixture.hwnd
-        print("Window scope, Unicode value readback, Invoke and stale control rejection passed.")
+        print("Window scope, Unicode value and SelectionItem readback, Invoke and stale control rejection passed.")
         print("Mirally native window boundary verified for listing, observation and action.")
 
 

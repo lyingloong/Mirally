@@ -89,6 +89,9 @@ def _patterns(control, pattern_ids, *, writable):
     invoke = control.GetPattern(pattern_ids.InvokePattern)
     if invoke is not None:
         patterns['invoke'] = invoke
+    selection = control.GetPattern(pattern_ids.SelectionItemPattern)
+    if selection is not None:
+        patterns['select'] = selection
     if writable:
         value = control.GetPattern(pattern_ids.ValuePattern)
         if value is not None and _flag(_metadata(value, 'IsReadOnly')) is False:
@@ -237,7 +240,11 @@ def prepare_operation(auto, target, operation, text, window_bounds):
                 and _flag(control.IsEnabled) is True and _bounds(control, window_bounds) is not None):
             pattern = _patterns(control, auto.PatternId, writable=writable).get(operation)
             if pattern is not None:
-                return pattern.Invoke if operation == 'invoke' else lambda **kw: pattern.SetValue(text, **kw)
+                if operation == 'invoke':
+                    return pattern.Invoke
+                if operation == 'select':
+                    return pattern.Select
+                return lambda **kw: pattern.SetValue(text, **kw)
     except DesktopControlError:
         raise
     except Exception as error:
@@ -254,3 +261,14 @@ def read_verified_value(auto, target, window_bounds):
         if pattern is not None:
             return pattern.Value
     return None
+
+
+def read_verified_selection(auto, target, window_bounds):
+    """Return the fresh SelectionItemPattern state after a Select dispatch."""
+    control = target.control
+    if (_flag(control.IsPassword) is False and _protected(control, auto) is False
+            and _flag(control.IsOffscreen) is False and _bounds(control, window_bounds) is not None):
+        pattern = control.GetPattern(auto.PatternId.SelectionItemPattern)
+        if pattern is not None:
+            return _flag(_metadata(pattern, 'IsSelected')) is True
+    return False

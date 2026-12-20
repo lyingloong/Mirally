@@ -16,6 +16,7 @@ function nativeSnapshot() {
       {id: 1, name: 'Search', type: 'Edit', bounds, actions: ['set_value'],
         identity: {runtime: [1, 2]}, value: 'private text'},
       {id: 2, name: 'Navigate', type: 'Button', bounds, actions: ['invoke'], identity: {runtime: [1, 3]}},
+      {id: 3, name: 'Daily', type: 'RadioButton', bounds, actions: ['select'], identity: {runtime: [1, 4]}},
     ],
     truncated: false,
     redactions: [{private: 'redaction'}],
@@ -169,7 +170,7 @@ test('snapshot stays usable as text for non-vision and unavailable captures', as
     assert.deepEqual(result.image, {status: 'unavailable',
       reason: vision ? 'capture_unavailable' : 'vision_or_attachment_unavailable'});
     assert.equal(f.saved.length, 0);
-    assert.equal(result.targets.length, 2);
+    assert.equal(result.targets.length, 3);
     assert.doesNotMatch(JSON.stringify(result), /private diagnostic/);
   }
 });
@@ -193,12 +194,25 @@ test('semantic SetValue uses snapshot identity and presents the exact value for 
   assert.equal((await f.call(toolName.action, action(result.after))).status, 'sent');
 });
 
+test('semantic Select is approved, dispatched without text and verified from the fresh observation', async () => {
+  const f = fixture();
+  const first = await f.snapshot();
+  const result = await f.call(toolName.action, {snapshot_id: first.snapshot_id, target_id: 3, operation: 'select'});
+  assert.equal(result.status, 'verified');
+  assert.equal(f.approvals.at(-1).title, '允许选择此控件？');
+  assert.match(f.approvals.at(-1).detail, /Daily/);
+  assert.deepEqual(f.dispatched.at(-1).args, {
+    window: nativeSnapshot().window, target: nativeSnapshot().targets[2], operation: 'select',
+  });
+});
+
 test('unsupported controls and invalid action arguments never reach approval or dispatch', async () => {
   const f = fixture();
   const snapshot = await f.snapshot();
   for (const request of [
     action(snapshot, {target_id: 1}),
     action(snapshot, {text: 'unexpected'}),
+    action(snapshot, {target_id: 3, operation: 'select', text: 'unexpected'}),
     action(snapshot, {operation: 'set_value', target_id: 1, text: 'tab\t'}),
     action(snapshot, {operation: 'set_value', target_id: 1, text: '\ud800'}),
     action(snapshot, {operation: 'click'}),

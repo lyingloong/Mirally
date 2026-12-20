@@ -10,7 +10,7 @@ from mirally.platform.window_identity import MIRALLY_WINDOW_PROPERTY, is_mirally
 
 
 AUTO = SimpleNamespace(PropertyId=SimpleNamespace(IsPasswordProperty=1),
-                       PatternId=SimpleNamespace(InvokePattern=2, ValuePattern=3))
+                       PatternId=SimpleNamespace(InvokePattern=2, ValuePattern=3, SelectionItemPattern=4))
 BOUNDS = {'left': -100, 'top': 0, 'right': 200, 'bottom': 100}
 
 
@@ -126,6 +126,22 @@ class DesktopControlsTests(unittest.TestCase):
         self.assertEqual([(target.record['name'], target.record['actions']) for target in result.targets],
                          [('Button', []), ('Search', ['set_value']), ('Read only', [])])
         self.assertEqual(close.visited, 0)
+
+    def test_select_is_exposed_only_for_real_selection_item_patterns(self):
+        root = Control(0)
+        radio = Control(1, name='Daily', role='RadioButtonControl')
+        tab = Control(2, name='Overview', role='TabItemControl')
+        labelled_without_pattern = Control(3, name='Static', role='ListItemControl')
+        radio.patterns[4] = SimpleNamespace(IsSelected=False, Select=lambda **_: True)
+        tab.patterns[4] = SimpleNamespace(IsSelected=True, Select=lambda **_: True)
+        root.append(radio, tab, labelled_without_pattern)
+
+        result = scan_controls(root, AUTO, BOUNDS)
+        self.assertEqual([(target.record['name'], target.record['actions']) for target in result.targets],
+                         [('Daily', ['select']), ('Overview', ['select']), ('Static', [])])
+        target = result.targets[0]
+        perform = prepare_operation(AUTO, target, 'select', None, BOUNDS)
+        self.assertTrue(perform(waitTime=0.1))
 
     def test_disjoint_or_duplicate_controls_never_resolve(self):
         root = Control(0)

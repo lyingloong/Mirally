@@ -7,7 +7,7 @@ const SNAPSHOT_LIFETIME_MS = 90_000;
 const MAX_SNAPSHOTS = 32;
 const MAX_TARGETS = 128;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
-const OPERATIONS = ['invoke', 'set_value'];
+const OPERATIONS = ['invoke', 'select', 'set_value'];
 const BOUNDS_FIELDS = ['left', 'top', 'right', 'bottom'];
 
 function unavailable(message) {
@@ -346,7 +346,7 @@ export function installDesktopObservation(host, {provider = observe, now = () =>
   const actionTool = 'mirally_desktop_action';
   host.ctx.tools.register({
     name: actionTool,
-    description: 'Run one permitted Windows UI Automation operation on a control from the latest snapshot in this request. Use invoke for a button or set_value for an editable input. The snapshot is consumed on dispatch. Use the returned observation to check a sent action. Inspect the window state before deciding what to do after an unknown outcome.',
+    description: 'Run one permitted Windows UI Automation operation on a control from the latest snapshot in this request. Use invoke for a button, select for a selection item, or set_value for an editable input. The snapshot is consumed on dispatch. Use the returned observation to check a sent action. Inspect the window state before deciding what to do after an unknown outcome.',
     parameters: objectSchema({
       snapshot_id: {type: 'string', minLength: 36, maxLength: 36},
       target_id: positiveIntegerSchema,
@@ -360,7 +360,7 @@ export function installDesktopObservation(host, {provider = observe, now = () =>
       const {snapshot_id: token, target_id: targetId, operation, text} = args;
       if (typeof token !== 'string' || token.length !== 36 || !integerIsPositive(targetId)
         || !OPERATIONS.includes(operation)
-        || (operation === 'invoke' && Object.hasOwn(args, 'text'))
+        || (['invoke', 'select'].includes(operation) && Object.hasOwn(args, 'text'))
         || (operation === 'set_value' && (typeof text !== 'string' || !text.isWellFormed()
           || [...text].length > 512 || /[\u0000-\u001f\u007f-\u009f]/u.test(text)))) {
         throw unavailable('控件、动作或输入文字无效。');
@@ -372,10 +372,10 @@ export function installDesktopObservation(host, {provider = observe, now = () =>
         const control = snapshot.value.targets.find(item => item.id === targetId);
         if (!target?.actions.includes(operation)) throw unavailable('所选控件不支持此动作，请重新观察。');
         const window = snapshot.value.window;
-        const actionDescription = operation === 'invoke' ? '触发控件' : '填写 ' + quote(text);
+        const actionDescription = operation === 'invoke' ? '触发控件' : operation === 'select' ? '选择控件' : '填写 ' + quote(text);
         return approved(scope, {
           kind: 'desktop_action',
-          title: operation === 'invoke' ? '允许触发此控件？' : '允许填写此控件？',
+          title: operation === 'invoke' ? '允许触发此控件？' : operation === 'select' ? '允许选择此控件？' : '允许填写此控件？',
           detail: '窗口 ' + quote(window.title) + '（' + window.hwnd + '，进程 ' + window.pid + '）\n'
             + '控件 ' + targetId + ' ' + quote(control.name) + '（' + quote(control.type) + '）\n' + actionDescription,
         }, async () => {

@@ -210,6 +210,16 @@ export type GatewaySessionsDefaults = GatewayWireSessionsDefaults;
 export type GatewayAgentRow = SharedGatewayAgentRow;
 export type { GatewayContextWindowOption, GatewayThinkingLevelOption };
 
+export type MirallyPendingAttentionEntry = {
+  count: number;
+  createdAtMs: number;
+};
+
+export type MirallyPendingAttention = {
+  approval?: MirallyPendingAttentionEntry;
+  question?: MirallyPendingAttentionEntry;
+};
+
 export type AgentsListResult = ProtocolAgentsListResult;
 
 type SessionWorkspaceArtifactEntry = ProtocolArtifactSummary;
@@ -223,6 +233,8 @@ export type GatewaySessionRow = Omit<GatewayWireSessionRow, "archivedBy" | "upda
   Pick<SessionRow, "archivedBy" | "updatedAt"> & {
       /** Mirally's authoritative conversation metadata revision. */
       metadataVersion?: number;
+    /** Mirally-only pending human decisions, without action or question details. */
+    pendingAttention?: MirallyPendingAttention;
     /** Transient UI-owned Swarm note overlays, not persisted session fields. */
     swarmPhase?: string;
     swarmPhaseRank?: number;

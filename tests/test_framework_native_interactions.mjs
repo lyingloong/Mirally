@@ -92,9 +92,11 @@ test('native human question returns the real structured answer on the same live 
   const waiting=dispatch('user-questions/request',{agent,questions});await flush();
   const {questions:[pending]}=await bridge.request('interaction.questions.list',{conversation_id:'conversation'});
   assert.equal(pending.command_id,'command');assert.deepEqual(pending.questions,questions);
+  assert.deepEqual(bridge.pendingSummary('conversation'),{count:1,created_at:pending.created_at});
   await bridge.request('interaction.questions.answer',{conversation_id:'conversation',question_id:pending.id,answers:[{id:'mode',selected:['Full']}]});
   assert.deepEqual(await waiting,{answers:[{id:'mode',selected:['Full']}]});
   assert.deepEqual(await bridge.request('interaction.questions.list',{conversation_id:'conversation'}),{questions:[]});
+  assert.equal(bridge.pendingSummary('conversation'),null);
   assert.ok(events.filter(event=>event.action==='questions-changed').length>=2);
   bridge.stop();assert.equal(hooks.size,0);
 });

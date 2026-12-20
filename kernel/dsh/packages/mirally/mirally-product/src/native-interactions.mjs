@@ -227,6 +227,13 @@ export function installNativeInteractions(host) {
       }
       return {available:true, ...service.get(handle.agent), ...(outcome ? {outcome} : {})};
     },
+    pendingSummary(conversationId) {
+      const pendingQuestions=[...pending.values()].map(entry=>entry.value)
+        .filter(value=>value.conversation_id===conversationId);
+      return pendingQuestions.length
+        ? {count:pendingQuestions.length,created_at:Math.min(...pendingQuestions.map(value=>value.created_at))}
+        : null;
+    },
     stop() {
       closed = true;
       for (const entry of pending.values()) entry.finish(undefined, aborted());

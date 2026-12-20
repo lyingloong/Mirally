@@ -14,11 +14,14 @@ test('approval is bound to one conversation and live command',async()=>{
   const {host,gate,request}=fixture(), result=gate.request(request);
   await flush(); const [approval]=gate.list('conversation').approvals;
   assert.equal(approval.detail,'完整命令'); assert.deepEqual(gate.list('other').approvals,[]);
+  assert.deepEqual(gate.pendingSummary('conversation'),{count:1,created_at:approval.created_at});
+  assert.equal(gate.pendingSummary('other'),null);
   await assert.rejects(gate.decide({approval_id:approval.id,conversation_id:'other',allow:true}));
   host.command='new-command';
   await assert.rejects(gate.decide({approval_id:approval.id,conversation_id:'conversation',allow:true}));
   await gate.decide({approval_id:approval.id,conversation_id:'conversation',allow:false});
   assert.equal(await result,false); assert.deepEqual(gate.list('conversation').approvals,[]);
+  assert.equal(gate.pendingSummary('conversation'),null);
 });
 
 test('concurrent requests cannot bypass the one-pending-per-session limit',async()=>{

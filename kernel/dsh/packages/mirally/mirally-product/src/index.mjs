@@ -459,8 +459,18 @@ export class MirallyProduct extends Service {
       ...(conversation.fork ? {parent_conversation_id:conversation.fork.parent_conversation_id} : {}),
       pinned_at: conversation.pinned_at, archived_at: conversation.archived_at, metadata_updated_at: conversation.metadata_updated_at,
       active_command_ids: active ? [active] : [],
+      pending_attention: this.pendingAttention(conversation.conversation_id),
       updated_at: conversation.updated_at ?? conversation.created_at, generation: conversation.generation,
       frozen: conversation.frozen};
+  }
+
+  pendingAttention(conversationId) {
+    const approval = this.actionGate?.pendingSummary?.(conversationId);
+    const question = this.nativeInteractions?.pendingSummary?.(conversationId);
+    return approval || question ? {
+      ...(approval ? {approval} : {}),
+      ...(question ? {question} : {}),
+    } : null;
   }
 
   activeBackgroundJobs(sessionId) {

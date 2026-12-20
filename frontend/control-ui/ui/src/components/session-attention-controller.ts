@@ -182,8 +182,15 @@ export class SessionAttentionController implements ReactiveController {
           )
           .map((request) => ({ kind: request.kind, requests: [request] })),
       );
+      const productAttention = resolveMirallyPendingAttention(row);
+      // The product summary is deliberately coarse. Once the existing question
+      // or approval overlays have loaded, keep their detailed request identity
+      // and avoid rendering the same pending item a second time.
       if (knownAttention.kind !== "none") {
         return knownAttention;
+      }
+      if (productAttention.kind !== "none") {
+        return productAttention;
       }
       const agentStatus = this.resolveSessionAgentStatus(row);
       if (agentStatus?.attention) {
@@ -206,6 +213,23 @@ export class SessionAttentionController implements ReactiveController {
       return { kind: "error", reason };
     };
   }
+}
+
+export function resolveMirallyPendingAttention(
+  row: Pick<GatewaySessionRow, "key" | "pendingAttention">,
+): SidebarSessionAttention {
+  const pending = row.pendingAttention;
+  if (!pending) return SIDEBAR_SESSION_NO_ATTENTION;
+  const requests = (["approval", "question"] as const)
+    .flatMap((kind) => {
+      const entry = pending[kind];
+      return entry && Number.isSafeInteger(entry.count) && entry.count > 0
+        && Number.isSafeInteger(entry.createdAtMs) && entry.createdAtMs >= 0
+        ? [{kind, id: `mirally:${row.key}:${kind}`, preview: "", count: entry.count, createdAtMs: entry.createdAtMs}]
+        : [];
+    })
+    .toSorted((left, right) => left.createdAtMs - right.createdAtMs || left.kind.localeCompare(right.kind));
+  return requests.length ? {kind: requests[0].kind, requests} : SIDEBAR_SESSION_NO_ATTENTION;
 }
 
 function attentionPreview(text: string): string {

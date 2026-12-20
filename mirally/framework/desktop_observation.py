@@ -11,7 +11,8 @@ from ctypes import wintypes
 from mirally.platform.window_identity import is_mirally_window
 
 from .desktop_controls import (
-    DesktopControlError, prepare_operation, read_verified_value, resolve_target, scan_controls, snapshot_record,
+    DesktopControlError, prepare_operation, read_verified_selection, read_verified_value, resolve_target,
+    scan_controls, snapshot_record,
 )
 
 
@@ -210,7 +211,7 @@ def act(args):
 
     hwnd, pid = _requested_window(args)
     operation, text = args.get('operation'), args.get('text')
-    if operation not in ('invoke', 'set_value') or (operation == 'invoke' and 'text' in args):
+    if operation not in ('invoke', 'select', 'set_value') or (operation in ('invoke', 'select') and 'text' in args):
         raise DesktopControlError('桌面动作参数无效。')
     if operation == 'set_value' and (not isinstance(text, str) or len(text) > 512 or
             any(ord(char) < 32 or 127 <= ord(char) <= 159 or 0xd800 <= ord(char) <= 0xdfff for char in text)):
@@ -247,6 +248,10 @@ def act(args):
             if operation == 'set_value' and result['status'] == 'sent':
                 current_target = resolve_target(fresh, target.record, operation)
                 if read_verified_value(auto, current_target, current_window['bounds']) == text:
+                    result['status'] = 'verified'
+            if operation == 'select' and result['status'] == 'sent':
+                current_target = resolve_target(fresh, target.record, operation)
+                if read_verified_selection(auto, current_target, current_window['bounds']):
                     result['status'] = 'verified'
         except Exception:
             # Report the observed dispatch status if the application closed,

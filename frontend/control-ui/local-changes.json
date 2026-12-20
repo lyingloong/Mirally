@@ -40,6 +40,7 @@
   "ui/src/components/neutral-mark.ts": "Render Mirally vector identity through retained component and icon APIs.",
   "ui/src/components/new-session-link.ts": "Allow the retained new-session link to show its label without changing navigation or permission handling.",
   "ui/src/components/provider-icon.ts": "Display product-owned connection names for stable per-conversation model identities.",
+  "ui/src/components/session-attention-controller.ts": "Project Mirally action approvals and native questions into the retained session sidebar attention without exposing product-only details.",
   "ui/src/components/session-icon-picker.ts": "Render Mirally vector identity through retained component and icon APIs.",
   "ui/src/components/session-menu.ts": "Expose native DSH conversation forks and Mirally-owned organization with captured metadata revisions; retain original menu visuals and capability checks.",
   "ui/src/components/session-organizer-batch-mutations.ts": "Restore Mirally-owned conversation organization with captured metadata revisions and field-specific mutation access; retain original visuals and reject unsupported session operations.",

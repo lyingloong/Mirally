@@ -13,3 +13,13 @@ test('session background status counts only running owned jobs and refreshes on 
  shell=[];native=[];host.refreshBackgroundJobStates();assert.equal(events.length,2);
  host.ctx.get=()=>({list:()=>{throw Error('unavailable')}});assert.equal(host.activeBackgroundJobs('native-a'),null);host.refreshBackgroundJobStates();assert.equal(events.length,2);
 });
+
+test('session summary includes only counts and timestamps for pending human decisions',()=>{
+ const product=Object.create(MirallyProduct.prototype);
+ product.actionGate={pendingSummary:id=>id==='chat-a'?{count:2,created_at:100}:null};
+ product.nativeInteractions={pendingSummary:id=>id==='chat-a'?{count:1,created_at:200}:null};
+ const summary=product.summary({conversation_id:'chat-a',session_id:null,title:'等待',generation:1,created_at:0});
+ assert.deepEqual(summary.pending_attention,{approval:{count:2,created_at:100},question:{count:1,created_at:200}});
+ product.actionGate={pendingSummary:()=>null};product.nativeInteractions={pendingSummary:()=>null};
+ assert.equal(product.pendingAttention('chat-a'),null);
+});
