@@ -160,7 +160,9 @@ class MirallyMessagesPage extends MirallyLightDomElement {
         <div aria-busy=${String(this.loading)}>
         ${this.loading&&!this.hasLoaded?html`<p role="status" class="mirally-product-empty">正在读取…</p>`:this.failure&&!this.hasLoaded?nothing:!list.length?html`<p class="mirally-product-empty">${reminders?'还没有提醒。':this.unreadOnly?'没有未读消息。':'这里暂时没有消息。'}</p>`:repeat(list,item=>reminders?item.id:item.delivery_id??item.id,item=>html`
           <article class="mirally-product-item mirally-message-item" data-unread=${String(!reminders&&item.state==='unread')} data-testid=${reminders?'mirally-reminder-item':'mirally-inbox-item'}>
+            ${!reminders&&item.kind==='initiative'&&!item.withdrawn?html`<span class="mirally-message-origin" data-testid="mirally-inbox-kind">主动联系</span>`:nothing}
             <h3>${item.title}</h3>${item.body&&item.body!==item.title?html`<p class="mirally-product-body">${item.body}</p>`:nothing}
+            ${!reminders&&item.kind==='initiative'&&!item.withdrawn&&item.reason?html`<details class="mirally-message-reason" data-testid="mirally-inbox-reason"><summary>为什么联系你</summary><p class="mirally-product-body">${item.reason}</p></details>`:nothing}
             <p class="mirally-product-meta">${statuses[reminders?item.status:item.state]||'状态待核对'} · ${date(reminders?item.due_at:item.updated_at,this.timeZone)}${reminders&&seriesByCommitment.has(item.id)?` · ${repeatLabel(seriesByCommitment.get(item.id)!)}`:''}</p>
             ${reminders&&this.deliveries.some(delivery=>delivery.commitment_id===item.id)?html`<p class="mirally-product-meta">${this.deliveries.filter(delivery=>delivery.commitment_id===item.id).map(delivery=>`${delivery.channel==='desktop'?'桌面':'微信'}：${deliveryStates[delivery.status]||'状态待核对'}`).join(' · ')}</p>`:nothing}
             <div class="mirally-product-actions">

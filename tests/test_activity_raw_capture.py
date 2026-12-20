@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -14,6 +16,7 @@ from mirally.platform.activity import clipboard_worker
 from mirally.platform.activity.clipboard import WindowsClipboardSource
 from mirally.platform.activity.ocr import WindowsNativeOCRSource
 from mirally.platform.activity.uia_structure import WindowsUIASource
+from mirally.platform.activity.worker_call import call_worker
 from mirally.platform.activity.uia_worker import content_fields, inspect_tree
 
 
@@ -51,6 +54,70 @@ class RawControl:
 
 
 class RawCaptureTests(unittest.TestCase):
+    def test_shared_worker_timeout_terminates_process_and_discards_complete_prefix(self):
+        original_popen = subprocess.Popen
+        children = []
+        def spawn(*args, **kwargs):
+            child = original_popen(*args, **kwargs)
+            children.append(child)
+            return child
+        try:
+            with patch("mirally.platform.activity.worker_call.subprocess.Popen", side_effect=spawn):
+                result = call_worker([sys.executable, "-c",
+                    "import time; print('{\"status\":\"ok\",\"text\":\"prefix\"}', flush=True); time.sleep(5)"], 500)
+            self.assertEqual(result.kind, "timeout")
+            self.assertIsNone(result.payload)
+            self.assertIsNotNone(children[0].poll())
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+
+    def test_shared_worker_rejects_failed_and_malformed_output(self):
+        for code, expected in (
+            ("import sys; print('{\"status\":\"ok\"}', flush=True); sys.exit(1)", "exit"),
+            ("print('broken JSON')", "invalid"),
+            ("print('[]')", "invalid"),
+            ("pass", "invalid"),
+            ("import sys; sys.stdout.buffer.write(b'\\xff')", "invalid"),
+        ):
+            with self.subTest(code=code):
+                result = call_worker([sys.executable, "-c", code], 2000)
+                self.assertEqual(result.kind, expected)
+                self.assertIsNone(result.payload)
+        with tempfile.TemporaryDirectory() as directory:
+            result = call_worker([str(Path(directory) / "missing.exe")], 100)
+            self.assertEqual(result.kind, "start_failure")
+            self.assertIsNone(result.payload)
+
+    def test_shared_worker_uses_utf8_and_current_platform_startup_options(self):
+        original_popen = subprocess.Popen
+        with patch.dict(os.environ, {"PYTHONIOENCODING": "ascii"}), \
+             patch("mirally.platform.activity.worker_call.subprocess.Popen", side_effect=original_popen) as popen:
+            result = call_worker([sys.executable, "-c", "import json; print(json.dumps({'text': '\\u4e2d'}, ensure_ascii=False))"], 3000)
+        self.assertEqual(result.kind, "ok")
+        self.assertEqual(result.payload["text"], "\u4e2d")
+        kwargs = popen.call_args.kwargs
+        self.assertEqual(kwargs["env"]["PYTHONIOENCODING"], "utf-8")
+        if os.name == "nt":
+            self.assertTrue(kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
+            self.assertTrue(kwargs["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW)
+            self.assertEqual(kwargs["startupinfo"].wShowWindow, 0)
+
+    def test_clipboard_transport_errors_use_stable_reason_codes(self):
+        source = WindowsClipboardSource()
+        source.available = True
+        for value, reason in (
+            (Mock(returncode=1, communicate=Mock(return_value=(b'{"status":"ok","text":"prefix"}', b""))), "worker_exit"),
+            (Mock(returncode=0, communicate=Mock(return_value=(b"not json", b""))), "invalid_worker_response"),
+            (Mock(returncode=0, communicate=Mock(return_value=(b'{"status":"error","missing_reasons":["ValueError"]}', b""))), "invalid_worker_response"),
+        ):
+            with self.subTest(reason=reason), patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=value):
+                self.assertEqual(source.read(), {"status":"error", "missing_reasons":[reason]})
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", side_effect=OSError("fixture")):
+            self.assertEqual(source.read(), {"status":"error", "missing_reasons":["worker_start"]})
+
     def test_uia_full_properties_and_document_range_ignore_old_character_limit(self):
         control = RawControl("value \u4e2d\U0001f600" * 20_000, "text \u4e2d\U0001f600" * 20_000)
         control.Name = "name " * 20_000
@@ -189,10 +256,10 @@ class RawCaptureTests(unittest.TestCase):
         envelope = {"status": "ok", "node_count": 1, "nodes": [{"role": "EditControl", "value": body}],
                     "focused_control": {"value": body}, "capture_scope": scope}
         process = Mock(returncode=0)
-        process.communicate.return_value = (json.dumps(envelope, ensure_ascii=False), None)
+        process.communicate.return_value = (json.dumps(envelope, ensure_ascii=False).encode("utf-8"), None)
         source = WindowsUIASource()
         source.available = True
-        with patch("mirally.platform.activity.uia_structure.subprocess.Popen", return_value=process):
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=process):
             result = source.inspect(1, include_content=True, max_text_chars=3, max_depth=0, max_nodes=1)
         self.assertEqual(result.status, "ok")
         self.assertEqual(result.nodes[0]["value"], body)
@@ -206,7 +273,7 @@ class RawCaptureTests(unittest.TestCase):
                                           ("partial content", None)]
         source = WindowsUIASource()
         source.available = True
-        with patch("mirally.platform.activity.uia_structure.subprocess.Popen", return_value=process):
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=process):
             result = source.inspect(1, timeout_ms=100, include_content=True)
         process.kill.assert_called_once()
         self.assertEqual(result.status, "timeout")
@@ -216,13 +283,34 @@ class RawCaptureTests(unittest.TestCase):
 
     def test_uia_parent_failed_worker_cannot_publish_successful_prefix(self):
         process = Mock(returncode=1)
-        process.communicate.return_value = ('{"status":"ok","nodes":[{"value":"prefix"}]}', None)
+        process.communicate.return_value = (b'{"status":"ok","nodes":[{"value":"prefix"}]}', None)
         source = WindowsUIASource()
         source.available = True
-        with patch("mirally.platform.activity.uia_structure.subprocess.Popen", return_value=process):
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=process):
             result = source.inspect(1, include_content=True)
         self.assertEqual(result.missing_reasons, ("worker_exit",))
         self.assertEqual(result.nodes, ())
+
+    def test_worker_failure_envelopes_cannot_publish_partial_content(self):
+        envelope = {"status": "unavailable", "text": "prefix", "lines": [{"text": "prefix"}],
+                    "nodes": [{"value": "prefix"}], "focused_control": {"value": "prefix"}}
+        process = Mock(returncode=0, communicate=Mock(return_value=(json.dumps(envelope).encode(), b"")))
+        uia = WindowsUIASource()
+        uia.available = True
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=process):
+            result = uia.inspect(1, include_content=True)
+        self.assertEqual(result.nodes, ())
+        self.assertEqual(result.focused_control, {})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic.png"
+            path.write_bytes(b"fixture")
+            ocr = WindowsNativeOCRSource()
+            ocr.available = True
+            with patch("mirally.platform.activity.ocr.sys.platform", "win32"), \
+                 patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=process):
+                result = ocr.recognize(path)
+            self.assertEqual(result.text, "")
+            self.assertEqual(result.lines, ())
 
     def test_ocr_parent_preserves_complete_text_lines_and_words(self):
         body = "\u4e2d\U0001f600" * 30_000
@@ -234,8 +322,8 @@ class RawCaptureTests(unittest.TestCase):
             source = WindowsNativeOCRSource()
             source.available = True
             with patch("mirally.platform.activity.ocr.sys.platform", "win32"), \
-                 patch("mirally.platform.activity.ocr.subprocess.run", return_value=
-                       subprocess.CompletedProcess([], 0, json.dumps(envelope, ensure_ascii=False), "")):
+                 patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=
+                       Mock(returncode=0, communicate=Mock(return_value=(json.dumps(envelope, ensure_ascii=False).encode("utf-8"), b"")))):
                 result = source.recognize(path)
         self.assertEqual(result.status, "ok")
         self.assertEqual(result.text, body)
@@ -249,8 +337,8 @@ class RawCaptureTests(unittest.TestCase):
             source = WindowsNativeOCRSource()
             source.available = True
             with patch("mirally.platform.activity.ocr.sys.platform", "win32"), \
-                 patch("mirally.platform.activity.ocr.subprocess.run", side_effect=
-                       subprocess.TimeoutExpired("fixture", 0.1, output='{"text":"prefix"}')):
+                 patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=
+                       Mock(communicate=Mock(side_effect=[subprocess.TimeoutExpired("fixture", 0.1, output='{"text":"prefix"}'), ("", "")]))):
                 result = source.recognize(path, timeout_ms=100)
         self.assertEqual(result.status, "timeout")
         self.assertEqual(result.text, "")
@@ -309,8 +397,8 @@ class RawCaptureTests(unittest.TestCase):
         self.assertGreater(len(output), 160_000)
         source = WindowsClipboardSource()
         source.available = True
-        with patch("mirally.platform.activity.clipboard.subprocess.run", return_value=
-                   subprocess.CompletedProcess([], 0, output, "")):
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=
+                   Mock(returncode=0, communicate=Mock(return_value=(output.encode("utf-8"), b"")))):
             result = source.read(sequence=11, max_chars=3)
         self.assertEqual(result["text"], body)
         self.assertFalse(result["truncated"])
@@ -318,8 +406,8 @@ class RawCaptureTests(unittest.TestCase):
     def test_clipboard_parent_deadline_never_publishes_partial_text(self):
         source = WindowsClipboardSource()
         source.available = True
-        with patch("mirally.platform.activity.clipboard.subprocess.run", side_effect=
-                   subprocess.TimeoutExpired("fixture", 0.1, output='{"text":"prefix"}')):
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=
+                   Mock(communicate=Mock(side_effect=[subprocess.TimeoutExpired("fixture", 0.1, output='{"text":"prefix"}'), ("", "")]))):
             result = source.read(timeout_ms=100)
         self.assertEqual(result["status"], "timeout")
         self.assertEqual(result["missing_reasons"], ["worker_deadline"])

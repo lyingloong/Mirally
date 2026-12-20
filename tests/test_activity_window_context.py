@@ -104,7 +104,7 @@ class ActivityWindowContextTests(unittest.TestCase):
         source.available = True
         process = Mock()
         process.communicate.side_effect = [subprocess.TimeoutExpired("worker", 1), ("", None)]
-        with patch("mirally.platform.activity.browser_url.subprocess.Popen", return_value=process):
+        with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=process):
             result = source.read(100, app_id="msedge.exe", timeout_ms=100)
         self.assertEqual(result.status, "timeout")
         self.assertEqual(result.missing_reasons, ("worker_deadline",))
@@ -115,8 +115,8 @@ class ActivityWindowContextTests(unittest.TestCase):
         source.available = True
         process = Mock(returncode=0)
         for output in ("[]", "null", '{"duration_ms":"bad"}', "invalid json"):
-            process.communicate.return_value = (output, None)
-            with patch("mirally.platform.activity.browser_url.subprocess.Popen", return_value=process):
+            process.communicate.return_value = (output.encode("utf-8"), None)
+            with patch("mirally.platform.activity.worker_call.subprocess.Popen", return_value=process):
                 result = source.read(100, app_id="msedge.exe")
             self.assertEqual(result.missing_reasons, ("invalid_worker_response",))
 

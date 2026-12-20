@@ -72,7 +72,7 @@ function capabilityHost({provider, rpc, guard} = {}) {
       return {real: 'file result'};
     }};
   installBasicCapabilities(host, {webProviders: {deepseek: provider ?? (() => ({search: async () => ({results: []})}))}});
-  return {host, tools, config, methods, exec: signal => ({agent: {id: 'native'}, signal: signal ?? new AbortController().signal})};
+  return {host, tools, config, methods, exec: signal => ({agent: {id: 'native', session: {snapshotEvents: () => []}}, signal: signal ?? new AbortController().signal})};
 }
 
 test('late web results are discarded when product permission changes or the native guard closes', async () => {
@@ -131,26 +131,37 @@ test('article digest deduplicates sources, bounds candidates, and reports unavai
     {status: 'unsupported', note: '网页研究尚未开启，请在设置 → 通用中明确开启后再使用文章速递。'});
   assert.deepEqual(off.methods, [['capabilities.get', undefined]], 'A closed web capability only reads the gate and never resolves a provider or searches');
   const queries = [];
-  const h = capabilityHost({provider: () => ({search: async args => {
-    queries.push(args);
-    return {results: [
-      {title: '论文甲', url: 'https://source.test/a/', date: '2026-11-20', summary: '摘要甲'},
-      {title: '论文甲重复', url: 'https://SOURCE.test/a#refs'},
-      {title: '论文乙', url: 'https://source.test/b', summary: '摘要乙'},
-      {title: '', url: ''},
-    ]};
-  }})});
-  const result = await h.tools.get('mirally_article_digest').execute({topic: '局部注意力', tags: 'backup'}, h.exec());
+  const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  const row = {title: '论文甲', url: 'https://source.test/a/', date: day(0), summary: '摘要甲'};
+  const results = [
+    {...row, url: ''}, {...row, url: 'javascript:alert(1)'}, {...row, url: 'https://user:pass@source.test/x'},
+    {...row, date: day(-30)}, {...row, date: day(1)}, {...row, date: null},
+    row, {...row, url: 'https://SOURCE.test/a?utm_source=mail#refs'},
+    {...row, url: 'http://source.test/b', date: day(-29)}, {...row, title: '', url: 'https://source.test/c'},
+  ];
+  const h = capabilityHost({provider: () => ({search: async args => {queries.push(args); return {results};}})});
+  const digest = () => h.tools.get('mirally_article_digest').execute({topic: '局部注意力', tags: 'backup'}, h.exec());
+  const result = await digest();
   assert.equal(result.status, 'ready');
-  assert.deepEqual(queries, [{query: '局部注意力 backup', count: 10}]);
-  assert.equal(result.items.length, 2);
-  assert.deepEqual(result.items[0], {title: '论文甲', url: 'https://source.test/a/', date: '2026-11-20', summary: '摘要甲'});
-  assert.equal(result.items[1].date, null);
+  assert.deepEqual(queries, [{query: '局部注意力 backup 近30天', count: 10}]);
+  assert.deepEqual(result.items, [row, results[8]]);
   assert.equal(result.untrusted_content, true);
-  assert.match(result.note, /不要推测/);
+  assert.match(result.note, /不足 3 条/);
+  results.splice(0, results.length, ...Array.from({length: 7}, (_, i) => ({
+    ...row, url: 'https://source.test/paper' + i, date: day(i - 6),
+  })));
+  const capped = await digest();
+  assert.equal(capped.truncated, true);
+  assert.deepEqual(capped.items.map(item => item.date), [0, -1, -2, -3, -4].map(day));
   for (const topic of ['', '   ', '主'.repeat(129)]) await assert.rejects(h.tools.get('mirally_article_digest').execute({topic}, h.exec()), /1–128/);
   const none = capabilityHost({provider: () => ({search: async () => ({results: []})})});
   const empty = await none.tools.get('mirally_article_digest').execute({topic: '冷启动主题'}, none.exec());
   assert.equal(empty.status, 'empty'); assert.deepEqual(empty.items, []);
-  assert.match(empty.note, /不要.*编造来源|不把搜索结果当作已读/);
+  assert.match(empty.note, /未找到/);
+  const broken = capabilityHost({provider: () => ({search: async () => {throw new Error('provider unavailable');}})});
+  const unsupported = await broken.tools.get('mirally_article_digest').execute({topic:'主题'}, broken.exec());
+  assert.equal(unsupported.status, 'unsupported');
+  assert.doesNotMatch(unsupported.note, /provider unavailable/);
+  const changed = capabilityHost({provider: () => ({search: async () => {changed.config.revision++; return {results};}})});
+  await assert.rejects(changed.tools.get('mirally_article_digest').execute({topic:'主题'}, changed.exec()), /权限已改变/);
 });

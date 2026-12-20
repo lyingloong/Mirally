@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
-from mirally.framework.channels import CredentialProtector
+from mirally.core.credentials import CredentialProtector
 
 
 def main():

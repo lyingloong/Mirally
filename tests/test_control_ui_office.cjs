@@ -138,7 +138,9 @@ test('quick starts carry the selected task without forcing a handoff or a file',
 });
 test('the article digest quick start keeps sources honest and labels new tools in Chinese', () => {
   const digest=office.workflows.find(item=>item.id==='digest');
-  assert.ok(digest && digest.kind==='web');
+  assert.ok(digest && digest.kind==='digest');
+  assert.match(office.compose('digest','备份调度'), /近 30 天.*不足 3 条/);
+  assert.match(office.compose('read','实验结果'), /材料检索.*物理页码和原文片段/);
   assert.match(office.compose('digest','想看备份调度','reply'),/3–5 条/);
   assert.match(office.compose('digest','想看备份调度','reply'),/搜索不可用或没有结果时如实说明/);
   assert.match(office.compose('digest','想看备份调度','reply'),/不编造来源/);

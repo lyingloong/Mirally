@@ -28,7 +28,13 @@ try {
   await pane.locator('.chat-attachment-thumb').waitFor();
   await page.evaluate(()=>__mirallyWork.open());
   const work=page.locator('.mirally-work:not([hidden])');await work.waitFor();
-  assert.equal(await work.locator('.mirally-work__cards [data-workflow]').count(),10);
+  assert.equal(await work.locator('.mirally-work__cards [data-workflow]').count(),11);
+  await work.locator('[data-workflow=digest]').click();
+  assert.ok(await work.locator('[data-work=sources]').isHidden());
+  assert.ok(await work.locator('[data-work=start]').isDisabled(), 'An attachment alone cannot identify a topic');
+  await work.locator('[data-work=goal]').fill('分布式备份');
+  assert.ok(await work.locator('[data-work=start]').isEnabled());
+  await work.locator('[data-work=reselect]').click();
   assert.equal(await work.locator('[data-output]').count(),4);
   await work.locator('[data-workflow=read]').click();
   await work.locator('[data-work=goal]').fill('只整理已提供材料');
@@ -69,5 +75,5 @@ try {
   await page.locator('wa-radio[value=light]').click();
   await page.waitForFunction(()=>document.querySelector('mirally-app').context.theme.resolvedMode==='light');
   assert.deepEqual(errors,[]);
-  console.log('PASS retained Mirally surfaces: actual otter composer visitor, original 10 workflows/4 outputs, real materials and native task, chat draft preservation, 3 companion forms, server-owned pet preference/reload, actual Activity/Memory pages without capture, original appearance controls and dark-mode reload');
+  console.log('PASS retained Mirally surfaces: actual otter composer visitor, 11 quick starts/4 outputs, real materials and native task, chat draft preservation, 3 companion forms, server-owned pet preference/reload, actual Activity/Memory pages without capture, original appearance controls and dark-mode reload');
 }catch(error){console.error('Page errors:',errors);console.error((await page.locator('body').innerText()).slice(-2000));await page.screenshot({path:join(output,'failure.png')}).catch(()=>{});throw error;}finally{await browser.close();}

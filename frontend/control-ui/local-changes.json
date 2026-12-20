@@ -57,6 +57,7 @@
   "ui/src/lib/chat/chat-types.ts": "Retain Mirally work ownership and explicit file-output permission on the exact native outbox item through admission, persistence, edit, retry and HTTP delivery.",
   "ui/src/lib/chat/outbox-store-codec.ts": "Retain Mirally work ownership and explicit file-output permission on the exact native outbox item through admission, persistence, edit, retry and HTTP delivery.",
   "ui/src/lib/chat/tool-display.ts": "Present Mirally work projection tools with clear product-language labels while preserving their original tool identities.",
+  "ui/src/lib/chat/tool-output.ts": "Show cited material pages and article sources as text in the existing tool view, retaining raw receipts.",
   "ui/src/lib/session-method-access.ts": "Restore Mirally-owned conversation organization with captured metadata revisions and field-specific mutation access; retain original visuals and reject unsupported session operations.",
   "ui/src/lib/sessions/navigation.ts": "Sort pinned and unpinned Mirally conversations by the same descending activity time as their product owner.",
   "ui/src/lib/sessions/patch.ts": "Restore Mirally-owned conversation organization with captured metadata revisions and field-specific mutation access; retain original visuals and reject unsupported session operations.",

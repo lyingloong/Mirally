@@ -67,9 +67,7 @@
 
 已知例外（审计输出为 `exceptions`，不判失败）：
 
-| 文件 | 允许的 import | 原因 |
-| --- | --- | --- |
-| `mirally/runtime/speech_credentials.py` | `mirally.framework.channels` | R2：`CredentialProtector` 被语音凭据复用；修正分层需要独立点，见下表 |
+当前没有已登记的分层例外。
 
 审计用 AST 解析绝对与相对 import；新增例外必须在 `tools/check_structure.py` 的 `IMPORT_EXCEPTIONS` 登记并在此说明理由。
 
@@ -87,7 +85,6 @@
 | # | 问题 | 建议 | 状态 |
 | --- | --- | --- | --- |
 | R1 | `tools/` 30+ 脚本平铺、三套前缀 | 评估是否分子目录；先保持前缀约定 | 需独立点 + 用户决策 |
-| R2 | `runtime/speech_credentials.py` 反向依赖 `framework.channels` | 把 `CredentialProtector` 下沉到 `core/` 或独立模块 | 需独立点（已登记为审计例外） |
 | R4 | 根级、内核级、前端测试分布不清 | 在 feature map/验证文档中补“跑哪套测试”导航 | 需独立点 |
 
 ## 运行方式

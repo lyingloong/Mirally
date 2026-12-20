@@ -73,9 +73,14 @@ ORDINARY_CREDENTIAL_NOTE = re.compile(
 )
 IDENTITY = re.compile(r"(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)|\b\d{3}-\d{2}-\d{4}\b")
 CARD_CANDIDATE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?![ -]?\d)")
+PATH_JOINER = "\u200d"
 _UNSPECIFIED = object()
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 MICROSECOND = timedelta(microseconds=1)
+EXPORT_ENTRY_LIMIT = 2000
+EXPORT_BYTE_LIMIT = 1024 * 1024
+EXPORT_RESERVE_BYTES = 4096
+EXPORT_QUALITY_LABELS = {"exact": "精确", "day": "按天", "approx": "大约"}
 
 
 def _error(code, message):
@@ -163,13 +168,32 @@ def _privacy(*texts):
     return credential or bool(IDENTITY.search(text)) or _looks_like_card(text), credential
 
 
+def _has_credential(value):
+    return int(bool(CREDENTIAL.search(unicodedata.normalize("NFKC", value))))
+
+
+def _char_is_hidden(sequence, index):
+    """Allow a zero-width joiner only between symbols, including emoji with a variation selector."""
+    char = sequence[index]
+    if char != PATH_JOINER:
+        return unicodedata.category(char).startswith("C") or char in ("\u2028", "\u2029")
+    left = index - 1
+    if left >= 0 and sequence[left] == "\ufe0f":
+        left -= 1
+    return (left < 0 or index + 1 >= len(sequence)
+            or not unicodedata.category(sequence[left]).startswith("S")
+            or not unicodedata.category(sequence[index + 1]).startswith("S"))
+
+
 def _path(value):
     if not isinstance(value, str) or len(value) > 100:
         raise _error("INVALID_PARAMS", "目录路径最多四级，每级最多 24 字。")
+    if any(unicodedata.category(char) in {"Cc", "Zl", "Zp"} for char in value):
+        raise _error("INVALID_PARAMS", "目录路径不能含控制字符或换行。")
     segments = [unicodedata.normalize("NFC", part.strip()) for part in value.split("/")]
     if len(segments) > 4 or any(
         not 1 <= len(part) <= 24 or _fold(part) in {".", ".."} or "/" in _fold(part) or "\\" in _fold(part)
-        or any(unicodedata.category(char).startswith("C") for char in part)
+        or any(_char_is_hidden(part, index) for index in range(len(part)))
         for part in segments
     ):
         raise _error("INVALID_PARAMS", "目录路径最多四级，每级须为 1 至 24 字的有效名称。")
@@ -181,6 +205,35 @@ def _preview_text(value, maximum=200):
         value = _encode(value)
     cleaned = " ".join("".join(" " if unicodedata.category(char).startswith("C") else char
                                for char in value).split())
+    if len(cleaned) > maximum:
+        return f"{cleaned[:maximum]}…（共 {len(cleaned)} 字）"
+    return cleaned
+
+
+def _stamp(ms):
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _export_entry(row):
+    lines = [f"### {row['title'] or '（无标题）'}", ""]
+    meta = []
+    if row["event_time"]:
+        label = EXPORT_QUALITY_LABELS.get(row["time_quality"])
+        meta.append(f"- 事件时间：{row['event_time']}" + (f"（{label}）" if label else ""))
+    meta.append(f"- 记录时间：{_stamp(row['recorded_at'])}")
+    tags = json.loads(row["tags_json"])
+    if tags:
+        meta.append("- 标签：" + "、".join(tags))
+    if row["sensitivity"] == "private":
+        meta.append("- 可见性：私密")
+    return "\n".join(lines + meta + ["", row["body"].strip(), "", ""]) + "\n"
+
+
+def _preview_path(value, maximum=120):
+    """Preserve spaces and joined emoji while sanitizing invalid stored paths per segment."""
+    cleaned = "/".join("".join(" " if _char_is_hidden(segment, index) else char
+                               for index, char in enumerate(segment))
+                       for segment in value.split("/"))
     if len(cleaned) > maximum:
         return f"{cleaned[:maximum]}…（共 {len(cleaned)} 字）"
     return cleaned
@@ -259,6 +312,7 @@ class NotebookOwner:
         self.s = service
         self.db = service.db
         self.db.create_function("notebook_fold", 1, _fold, deterministic=True)
+        self.db.create_function("notebook_credential", 1, _has_credential, deterministic=True)
 
     def routes(self):
         return {
@@ -268,7 +322,7 @@ class NotebookOwner:
             "notebook.entry.revision.get": self.revision_get,
             "notebook.entry.revise": self.revise, "notebook.entry.reverse": self.reverse,
             "notebook.entry.delete": self.delete, "notebook.entry.move": self.move,
-            "notebook.search": self.search, "notebook.timeline": self.timeline,
+            "notebook.search": self.search, "notebook.timeline": self.timeline, "notebook.export": self.export,
             "notebook.collection.create": self.collection_create, "notebook.collection.list": self.collection_list,
             "notebook.collection.rename": self.collection_rename, "notebook.collection.archive": self.collection_archive,
         }
@@ -421,10 +475,10 @@ class NotebookOwner:
                 if collection_path is None:
                     parts.append("目录：未分类")
                 else:
-                    parts.append(f"目录：{'私密目录（名称已隐藏）' if collection_private else _preview_text(collection_path, 120)}")
+                    parts.append(f"目录：{'私密目录（名称已隐藏）' if collection_private else _preview_path(collection_path)}")
             elif operation == "create_collection":
                 path, private = self._preview_collection_path(params.get("path"), include_private)
-                parts.append(f"目录：{'私密目录（名称已隐藏）' if private else _preview_text(path, 120)}")
+                parts.append(f"目录：{'私密目录（名称已隐藏）' if private else _preview_path(path)}")
             elif operation in {"revise", "reverse", "delete", "move"}:
                 row = self._entry_row(params.get("entry_id"), include_private)
                 self._check_revision(row, params.get("expected_revision"))
@@ -462,20 +516,20 @@ class NotebookOwner:
                             if params.get("collection_id") is not None else None
                         collection_private = bool(collection and collection["sensitivity"] == "private")
                         path = collection["path"] if collection else None
-                        parts.append(f"目标目录：{'私密目录（名称已隐藏）' if collection_private else _preview_text(path, 120) if path else '未分类'}")
+                        parts.append(f"目标目录：{'私密目录（名称已隐藏）' if collection_private else _preview_path(path) if path else '未分类'}")
             else:
                 collection = self._collection_row(params.get("collection_id"), include_private)
                 if params.get("expected_revision") is not None:
                     self._check_revision(collection, params["expected_revision"])
                 private = collection["sensitivity"] == "private"
-                parts.append(f"目录：{'私密目录（名称已隐藏）' if private else _preview_text(collection['path'], 120)}")
+                parts.append(f"目录：{'私密目录（名称已隐藏）' if private else _preview_path(collection['path'])}")
                 parts.append(f"版本：{collection['revision']}")
                 if operation == "rename_collection":
                     title = _collection_title(params.get("title"))
                     parent = collection["path"].rpartition("/")[0]
                     new_path = f"{parent}/{title}" if parent else title
                     sensitive = _privacy(new_path)[0]
-                    shown = "私密名称（已隐藏）" if private or sensitive else _preview_text(new_path, 120)
+                    shown = "私密名称（已隐藏）" if private or sensitive else _preview_path(new_path)
                     parts.append(f"新目录：{shown}")
                 else:
                     descendants = self._subtree(collection)
@@ -807,6 +861,78 @@ class NotebookOwner:
                  include_private=False, source=None, weixin_scope=None):
         return self._query(None, tags, collection_id, type, from_time, to_time, limit, offset, include_private, source,
                            weixin_scope, timeline=True)
+
+    def export(self, include_private=False, source=None, weixin_scope=None):
+        """Render active records as one bounded Markdown document; the file save stays in the product layer.
+
+        Rows the write-time detector would flag as credentials never enter the document, in
+        either visibility scope, and a directory path that reads as a credential keeps only a
+        hidden-name group heading. The header and counts describe the records actually written,
+        not the requested visibility scope.
+        """
+        _privacy_flag(include_private)
+        with self.s._transaction():
+            self._source(source, weixin_scope, required=False)
+            visibility = ["e.status='active'"]
+            if not include_private:
+                visibility.append("e.sensitivity='public'")
+                visibility.append("(e.collection_id IS NULL OR c.sensitivity='public')")
+            credential = ("notebook_credential(coalesce(e.title,'')||char(10)||e.body||char(10)"
+                          "||e.tags_json||char(10)||e.props_json) = 1")
+            joined = (" FROM notebook_entries e"
+                      " LEFT JOIN notebook_collections c ON c.id=e.collection_id")
+            excluded_where = " WHERE " + " AND ".join(visibility + [credential])
+            filters = visibility + ["NOT " + credential]
+            where = " WHERE " + " AND ".join(filters)
+            total = self.db.execute("SELECT COUNT(*)" + joined + where).fetchone()[0]
+            excluded = self.db.execute("SELECT COUNT(*)" + joined + excluded_where).fetchone()[0]
+            if not total:
+                return {"exported": 0, "total": 0, "truncated": False, "content": None,
+                        "private_exported": 0, "credentials_excluded": excluded}
+            rows = self.db.execute("SELECT e.*,c.path AS collection_path" + joined + where
+                                   + " ORDER BY (c.path IS NULL),c.path,e.recorded_at,e.id LIMIT ?",
+                                   (EXPORT_ENTRY_LIMIT,)).fetchall()
+            items, last_path, hidden_groups = [], object(), 0
+            for row in rows:
+                path = row["collection_path"]
+                if path != last_path:
+                    last_path = path
+                    if path and _has_credential(path):
+                        hidden_groups += 1
+                        heading = f"未命名目录 {hidden_groups}（名称含可识别凭据，已隐藏）"
+                    else:
+                        heading = path or "未分类"
+                    items.append((f"## {heading}\n\n", False, False))
+                items.append((_export_entry(row), True, row["sensitivity"] == "private"))
+            budget = EXPORT_BYTE_LIMIT - EXPORT_RESERVE_BYTES
+            used, selected, cut = 0, [], False
+            for item in items:
+                size = len(item[0].encode("utf-8"))
+                if used + size > budget:
+                    cut = True
+                    break
+                used += size
+                selected.append(item)
+            while selected and not selected[-1][1]:
+                selected.pop()
+            exported = sum(1 for item in selected if item[1])
+            private_exported = sum(1 for item in selected if item[1] and item[2])
+            body = [item[0] for item in selected]
+            header = ["# 记事本导出", "", f"- 导出时间：{_stamp(self.s.clock())}"]
+            if private_exported:
+                header.append(f"- 本文件包含 {private_exported} 条私密记录；私密标记仅用于筛选，不是加密。")
+            if excluded:
+                header.append(f"- 已排除 {excluded} 条可识别的凭据记事；本文件不含凭据。")
+            header = "\n".join(header) + "\n\n"
+            truncated = cut or total > EXPORT_ENTRY_LIMIT
+            if truncated:
+                note = f"已截断：受单次导出上限限制，本文件只写入前 {exported} 条，另有 {total - exported} 条未导出。"
+                if excluded:
+                    note += f"另有 {excluded} 条可识别的凭据记事被排除。"
+                body.append(f"\n---\n\n> {note}\n")
+            return {"exported": exported, "total": total, "truncated": truncated,
+                    "content": header + "".join(body), "private_exported": private_exported,
+                    "credentials_excluded": excluded}
 
     def collection_create(self, path, source, request_id, kind="user_defined", weixin_scope=None, include_private=False):
         _privacy_flag(include_private)

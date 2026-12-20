@@ -79,7 +79,13 @@ export function projectMessages(events, commands = [], sequenceOffset = 0, {conv
       if (message.source?.kind !== 'user' || seenUsers.has(message.id)) return;
       seenUsers.add(message.id);
     }
-    const content = extra.content ?? contentOf(message.content, role, conversationId), text = extra.text ?? textOf(message.content);
+    // The model receives extracted pages. Keep the user's bubble to their request, attachment and any cutoff notice.
+    const visible = role === 'user' && message.source?.mirally_files && Array.isArray(message.content)
+      ? message.content.flatMap(block => {
+          if (block?.type !== 'text' || typeof block.mirally_pdf_preview !== 'string') return [block];
+          return block.mirally_pdf_preview ? [{type: 'text', text: block.mirally_pdf_preview}] : [];
+        }) : message.content;
+    const content = extra.content ?? contentOf(visible, role, conversationId), text = extra.text ?? textOf(visible);
     if (!text && !content.length) return;
     const id = extra.id ?? message.id ?? `${nativeSessionId}:${event.seq}`, seq = sequenceOffset + event.seq + 1;
     let origin = role === 'user' && ['desktop', 'weixin', 'mobile', 'schedule'].includes(message.source?.mirally_input_origin)

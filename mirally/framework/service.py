@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 
+from mirally.core.credentials import CredentialError, CredentialProtector
+
 from .context import ContextReader, memory_config
 from .channels import CHANNEL_SCHEMA, WeixinChannels
 from .calendar import CALENDAR_SCHEMA, CalendarOwner
@@ -338,7 +340,7 @@ class FrameworkService:
                 # is never evidence that a collector actually started.
                 self._controller_error = type(error).__name__
 
-    def _settings(self) -> dict[str, Any]:
+    def _stored_settings(self) -> dict[str, Any]:
         value = copy.deepcopy(DEFAULT_SETTINGS)
         for row in self.db.execute("SELECT key,value_json FROM settings"):
             saved = json.loads(row["value_json"])
@@ -347,6 +349,34 @@ class FrameworkService:
             else:
                 value[row["key"]] = saved
         return value
+
+    def _settings(self) -> dict[str, Any]:
+        value = self._stored_settings()
+        protector = CredentialProtector()
+        for model in [value["model"], *(item["model"] for item in value["model_connections"].values())]:
+            key = model.get("api_key", "")
+            if protector.is_protected(key):
+                try:
+                    model["api_key"] = protector.unprotect(key)
+                except CredentialError:
+                    model["api_key"] = ""
+                    model["api_key_unavailable"] = True
+        return value
+
+    def _put_setting(self, key, value, *, credential_connection=None, api_key_supplied=False):
+        """Encode only the connection being saved; preserve all other stored values."""
+        if credential_connection is not None:
+            value = copy.deepcopy(value)
+            model = value if key == "model" else value[credential_connection]["model"]
+            secret = model.get("api_key", "")
+            protector = CredentialProtector()
+            if secret and (api_key_supplied or not protector.is_protected(secret)):
+                try:
+                    model["api_key"] = protector.protect(secret)
+                except CredentialError:
+                    raise FrameworkError("CREDENTIAL_UNAVAILABLE", "无法保护模型 API Key，请重试。") from None
+        self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                        (key, _json(value)))
 
     @staticmethod
     def _public_settings(value: dict[str, Any]) -> dict[str, Any]:
@@ -410,14 +440,23 @@ class FrameworkService:
             updated[field] = setting
         return updated
 
+    @staticmethod
+    def _assert_model_origin(current, updated, patch):
+        def origin(url):
+            parsed = urlsplit(url)
+            return parsed.scheme, parsed.hostname, parsed.port
+        if current.get("api_key") and "api_key" not in patch and origin(current.get("base_url", "")) != origin(updated.get("base_url", "")):
+            raise FrameworkError("INVALID_PARAMS", "更换服务来源时请填写对应的 API Key，或明确清空凭据后保存。")
+
     def settings_update(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(patch, dict) or set(patch) - set(DEFAULT_SETTINGS) or set(patch) & {"model_connections", "model_catalogs", "model_routes"}:
             raise FrameworkError("INVALID_PARAMS", "unsupported settings field")
-        value = self._settings()
+        value = self._stored_settings()
         previous = copy.deepcopy(value)
         for key, item in patch.items():
             if key == "model":
                 value["model"] = self._model_update(value["model"], item)
+                self._assert_model_origin(previous["model"], value["model"], item)
             elif key == "action_approval_mode":
                 if item not in ("ask", "trusted") or not isinstance(item, str):
                     raise FrameworkError("INVALID_PARAMS", "action_approval_mode must be ask or trusted")
@@ -468,14 +507,15 @@ class FrameworkService:
                 if previous['model']['model_id']:
                     self.model_connections._assert_model_unused('default', previous['model']['model_id'])
             for key in patch:
-                self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json", (key, _json(value[key])))
+                self._put_setting(key, value[key], credential_connection="default" if key == "model" else None,
+                                  api_key_supplied=key == "model" and "api_key" in patch["model"])
             for kind in ("memory", "activity"):
                 fields = [kind + "_enabled", kind + "_config_path"]
                 if kind == "activity": fields.extend(["activity_capture", "activity_paused"])
                 if any(value[key] != previous[key] for key in fields):
                     self._invalidate(kind, self._source(kind)["enabled"], "source_policy_changed", force=True)
         self._update_controller()
-        result = self._public_settings(value)
+        result = self.settings_get()
         if self.controller is not None:
             result["workers"] = self._controller_status()
         return result
@@ -1403,11 +1443,18 @@ class FrameworkService:
             ORDER BY d.created_at DESC,d.id DESC LIMIT ?""", (*values, limit + 1)).fetchall()
         items = []
         for row in rows[:limit]:
-            owner = self._record("commitments" if row["kind"] == "commitment" else "initiatives", row["reference_id"])
+            is_reminder = row["kind"] == "commitment"
+            owner = self._record("commitments" if is_reminder else "initiatives", row["reference_id"])
             withdrawn = bool(self._source_reasons(owner["sources"]))
-            items.append({**dict(row), "title": "已撤回的联系" if withdrawn else owner["title"],
-                          "body": "" if withdrawn else owner["body"], "withdrawn": withdrawn,
-                          "conversation_id": owner["conversation_id"]})
+            item = {**dict(row), "title": "已撤回的联系" if withdrawn else owner["title"],
+                    "body": "" if withdrawn else owner["body"], "withdrawn": withdrawn,
+                    "conversation_id": owner["conversation_id"]}
+            # The contact basis reaches the inbox only for the contact itself:
+            # reminders own no reason, and a withdrawn contact shows neither
+            # body nor basis.
+            if not is_reminder and not withdrawn:
+                item["reason"] = owner["reason"]
+            items.append(item)
         return {"items": items, "next_cursor": items[-1]["delivery_id"] if len(rows) > limit else None}
 
     def inbox_ack(self, delivery_id: str, state: str = "read") -> dict[str, Any]:

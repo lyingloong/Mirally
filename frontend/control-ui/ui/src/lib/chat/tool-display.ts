@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@mirally/normalization-core/string-coerce";
+import { t } from "../../i18n/index.ts";
 // Control UI module implements tool display behavior.
 import SHARED_TOOL_DISPLAY_JSON from "./tool-display.json" with { type: "json" };
 import {
@@ -85,6 +86,8 @@ const TOOL_MAP: Record<string, ToolDisplaySpec> = Object.fromEntries(
 
 // Mirally's work projections are product actions, not upstream tool names.
 Object.assign(TOOL_MAP, {
+  mirally_search_material: { icon: "search", detailKeys: ["query"] },
+  mirally_article_digest: { icon: "search", detailKeys: ["topic"] },
   mirally_create_work: { icon: "listChecks", title: "整理工作", label: "整理工作" },
   mirally_update_work: { icon: "listChecks", title: "更新工作", label: "更新工作" },
   mirally_current_work: { icon: "listChecks", title: "查看当前工作", label: "查看当前工作" },
@@ -137,7 +140,9 @@ export function resolveToolDisplay(params: {
   const key = normalizeLowercaseStringOrEmpty(name);
   const spec = TOOL_MAP[key];
   const icon = spec?.icon ?? FALLBACK.icon ?? "puzzle";
-  const title = spec?.title ?? defaultTitle(name);
+  const title = key === "mirally_search_material" ? t("chat.toolCards.searchMaterial")
+    : key === "mirally_article_digest" ? t("chat.toolCards.articleDigest")
+    : spec?.title ?? defaultTitle(name);
   const label = spec?.label ?? title;
   const toolDisplayParts = resolveToolVerbAndDetailForArgs({
     toolKey: key,

@@ -4,7 +4,6 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import re
-from urllib.parse import urlsplit
 import uuid
 
 MODEL_FIELDS = frozenset({'model_id', 'image_enabled', 'reasoning_enabled', 'reasoning_budget',
@@ -30,9 +29,8 @@ class ModelConnections:
         from .service import FrameworkError
         raise FrameworkError(code, message)
 
-    def _put(self, key, value):
-        self.service.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
-                                (key, json.dumps(value, ensure_ascii=False, allow_nan=False)))
+    def _put(self, key, value, **credential):
+        self.service._put_setting(key, value, **credential)
 
     def list(self):
         settings = self.service.settings_get()
@@ -64,7 +62,7 @@ class ModelConnections:
                     self._fail('MODEL_IN_USE', '模型仍被会话或未完成的请求使用，请先切换会话并等待请求结束。')
 
     def save_catalog(self, connection_id, model):
-        settings = self.service._settings()
+        settings = self.service._stored_settings()
         connection = settings['model'] if connection_id == 'default' else settings['model_connections'].get(connection_id, {}).get('model')
         if connection is None:
             self._fail('NOT_FOUND', '模型连接不存在，请刷新后重试。')
@@ -85,7 +83,7 @@ class ModelConnections:
         with self.service._transaction():
             # The first model becomes the existing connection's default without
             # ever moving or duplicating its credential or endpoint.
-            current = self.service._settings()
+            current = self.service._stored_settings()
             current_connection = (current['model'] if connection_id == 'default'
                                   else current['model_connections'].get(connection_id, {}).get('model'))
             if current_connection is None:
@@ -94,9 +92,9 @@ class ModelConnections:
                 self._assert_connection_inactive(connection_id)
                 current_connection.update(item)
                 if connection_id == 'default':
-                    self._put('model', current_connection)
+                    self._put('model', current_connection, credential_connection='default')
                 else:
-                    self._put('model_connections', current['model_connections'])
+                    self._put('model_connections', current['model_connections'], credential_connection=connection_id)
                 current_catalogs = current.get('model_catalogs', {})
                 if connection_id in current_catalogs:
                     current_catalogs[connection_id] = [entry for entry in current_catalogs[connection_id] if entry['model_id'] != item['model_id']]
@@ -111,7 +109,7 @@ class ModelConnections:
         return self.list()
 
     def remove_catalog(self, connection_id, model_id):
-        settings = self.service._settings()
+        settings = self.service._stored_settings()
         catalogs = settings.get('model_catalogs', {})
         entries = catalogs.get(connection_id, [])
         if not any(entry['model_id'] == model_id for entry in entries):
@@ -129,7 +127,7 @@ class ModelConnections:
         from .service import DEFAULT_SETTINGS
         if connection_id is not None and (not isinstance(connection_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", connection_id)):
             self._fail("INVALID_PARAMS", "invalid model connection identity")
-        settings = self.service._settings()
+        settings = self.service._stored_settings()
         identity = connection_id or uuid.uuid4().hex
         existing = ({"name": "默认连接", "model": settings["model"]} if identity == "default"
                     else settings["model_connections"].get(identity))
@@ -145,24 +143,23 @@ class ModelConnections:
         if updated.get('model_id') != current.get('model_id'):
             if any(entry['model_id'] == updated.get('model_id') for entry in settings.get('model_catalogs', {}).get(identity, [])):
                 self._fail('INVALID_PARAMS', '该模型已在模型列表中，请先从列表移除。')
-        origin = lambda url: (urlsplit(url).scheme, urlsplit(url).hostname, urlsplit(url).port)
-        if existing and current.get("api_key") and "api_key" not in model and origin(current.get("base_url", "")) != origin(updated.get("base_url", "")):
-            self._fail("INVALID_PARAMS", "更换服务来源时请填写对应的 API Key，或明确清空凭据后保存。")
+        if existing:
+            self.service._assert_model_origin(current, updated, model)
         with self.service._transaction():
             if existing and updated != current:
                 self._assert_connection_inactive(identity)
             if current.get('model_id') and updated.get('model_id') != current.get('model_id'):
                 self._assert_model_unused(identity, current['model_id'])
             if identity == "default":
-                self._put("model", updated)
+                self._put("model", updated, credential_connection=identity, api_key_supplied="api_key" in model)
             else:
                 settings["model_connections"][identity] = {"name": title.strip(), "model": updated}
-                self._put("model_connections", settings["model_connections"])
+                self._put("model_connections", settings["model_connections"], credential_connection=identity, api_key_supplied="api_key" in model)
         self.service._update_controller()
         return {"connection_id": identity, **self.list()}
 
     def remove(self, connection_id):
-        settings = self.service._settings()
+        settings = self.service._stored_settings()
         if connection_id == "default":
             self._fail("INVALID_PARAMS", "默认连接保留兼容入口，可编辑或切换用途，不可删除。")
         if connection_id not in settings["model_connections"]:
@@ -193,7 +190,7 @@ class ModelConnections:
     def set_routes(self, routes):
         if not isinstance(routes, dict) or not routes or set(routes) - {"chat", "background"}:
             self._fail("INVALID_PARAMS", "unsupported model purpose")
-        settings = self.service._settings()
+        settings = self.service._stored_settings()
         for identity in routes.values():
             if not isinstance(identity, str):
                 self._fail("INVALID_PARAMS", "invalid model connection identity")

@@ -76,6 +76,10 @@ function fixture(t, options = {}) {
       const session = {id: 'created', conversation_id: 'created', session_id: 'native-created', title: call.body.title, status: 'idle', model_selection:call.body.model_selection};
       sessions.push(session); histories.set(session.id, []); return reply(session, 201);
     }
+    if (/^\/api\/sessions\/[^/]+$/.test(path) && (!init.method || init.method === 'GET')) {
+      const session = sessions.find(item => item.id === decodeURIComponent(path.split('/')[3]));
+      return session ? reply(session) : reply({error:{code:'conversation_not_found',message:'Conversation not found'}},404);
+    }
     if (String(path).endsWith('/history')) return reply({messages: histories.get(decodeURIComponent(String(path).split('/')[3])) || [], gaps: []});
     if (String(path).endsWith('/messages')) return reply({accepted: true, message_seq: 7}, 202);
     if (String(path).endsWith('/cancel')) return reply({stopped: true});
@@ -97,6 +101,56 @@ function fixture(t, options = {}) {
   return f;
 }
 
+test('session reads request only their own metadata and retain missing/error semantics', async t => {
+  const f = fixture(t);
+  Object.assign(f.sessions[0], {metadata_version: 4, archived: true, archived_at: 42, updated_at: 43,
+    model_selection: {connection_id:'default', model_id:'other'}, parent_conversation_id:'two'});
+  const listing = await f.client.request('sessions.list', {archived:'all'});
+  const expected = listing.sessions[0];
+  const before = f.calls.length;
+  const p = {key:conversationKey('one')};
+  const startup = await f.client.request('chat.startup', p);
+  assert.deepEqual(startup.sessionInfo, expected);
+  const describe = await f.client.request('sessions.describe', p);
+  const resolve = await f.client.request('sessions.resolve', p);
+  assert.deepEqual(describe.session, expected);
+  assert.deepEqual(resolve.entry, expected);
+  const calls = f.calls.slice(before);
+  assert.equal(calls.filter(call => call.path === '/api/sessions').length, 0);
+  assert.equal(calls.filter(call => call.path === '/api/sessions/one').length, 3);
+  assert.equal(calls.filter(call => call.path === '/api/sessions/one/history').length, 1);
+  assert.equal(calls.filter(call => call.path === '/api/rpc' && call.body.method === 'settings.get').length, 3);
+  const missing = {key:conversationKey('missing')};
+  assert.equal((await f.client.request('sessions.describe', missing)).session, null);
+  await assert.rejects(f.client.request('sessions.resolve', missing), /会话不存在/);
+  assert.deepEqual(await f.client.request('sessions.resolve', {...missing, allowMissing:true}), {ok:false});
+  assert.deepEqual((await f.client.request('chat.history', missing)).messages, []);
+  f.override = call => call.path === '/api/sessions/one' ? reply({error:{code:'unauthorized',message:'Unauthorized'}},401) : undefined;
+  await assert.rejects(f.client.request('sessions.describe', p), error => error.code === 'unauthorized');
+  f.override = call => {
+    if (call.path === '/api/sessions/one') throw new Error('offline');
+  };
+  await assert.rejects(f.client.request('sessions.describe', p), error => error.code === 'GATEWAY_DISCONNECTED');
+  await assert.rejects(f.client.request('chat.history', p), error => error.code === 'GATEWAY_DISCONNECTED');
+});
+
+test('metadata edit without a cached row reads only that row and uses the returned revision', async t => {
+  const f = fixture(t);
+  f.sessions[0].metadata_version = 7;
+  f.override = call => {
+    if (call.path === '/api/sessions/one' && call.init.method === 'PATCH') {
+      assert.equal(call.body.expected_version, 7);
+      Object.assign(f.sessions[0], {title:call.body.patch.title, metadata_version:8});
+      return reply(f.sessions[0]);
+    }
+  };
+  const entry = await f.client.request('sessions.patch', {key:conversationKey('one'), expectedSessionId:'native-one', title:'Renamed'});
+  assert.equal(entry.entry.metadataVersion, 8);
+  assert.equal(entry.entry.title, 'Renamed');
+  assert.equal(f.calls.filter(call => call.path === '/api/sessions').length, 0);
+  assert.equal(f.calls.filter(call => call.path === '/api/sessions/one' && !call.init.method).length, 1);
+});
+
 test('session model picker projects connection catalog and patches only the selected conversation', async t => {
   const f = fixture(t);
   f.settings.model_connections = {second:{name:'第二个连接',model:{base_url:'https://other.invalid',model_id:'other'}}};
@@ -112,7 +166,7 @@ test('session model picker projects connection catalog and patches only the sele
       assert.equal(call.body.expected_version,1);
       f.sessions[0].model_selection = call.body.patch.model_selection;
       f.sessions[0].metadata_version++;
-      return reply({});
+      return reply(f.sessions[0]);
     }
   };
   const catalog = await f.client.request('models.list',{});
@@ -856,6 +910,14 @@ test('isolated test-mode Host accepts original-client ownership, retries, and ex
   const host = browser.window.__mirallyHost, id = host.conversationIdForSession(first.key);
   assert.equal(id, first.key.replace(/^agent:main:/, ''));
   const summary = async target => (await host.request('/api/sessions')).sessions.find(item => item.id === target);
+
+  await t.test('single metadata route uses the same summary and reports unknown IDs', async () => {
+    const listed = await summary(id);
+    const direct = await host.request('/api/sessions/' + encodeURIComponent(id));
+    assert.deepEqual(direct, listed);
+    await assert.rejects(host.request('/api/sessions/unknown-metadata-fixture'),
+      error => error.code === 'conversation_not_found');
+  });
 
   await t.test('POST creation identity survives sequential and concurrent retries without rebinding native ownership', async () => {
     const direct = await host.request('/api/sessions', {method: 'POST', body: JSON.stringify({title: '真实隔离对话', requestId: 'initial-real-turn'})});
