@@ -16,7 +16,10 @@ async function ready(){await page.waitForFunction(()=>document.querySelector('mi
 try {
   await page.goto(runtime.url+'/new#token='+runtime.token);await ready();
   const visitor=page.locator('mirally-composer-companion');
-  await visitor.locator('[data-mirally-mascot=otter]').waitFor();
+  // The companion is rendered after the Host connection settles. Give it its
+  // own budget so a slow startup does not make the whole experience check
+  // fail before the actual visitor is available.
+  await visitor.locator('[data-mirally-mascot=otter]').waitFor({state:'visible',timeout:30000});
   assert.ok(await visitor.locator('img').evaluate(image=>image.complete&&image.naturalWidth>0),'the actual companion resource loads');
   await page.screenshot({path:join(output,'composer-companion.png')});
   // Native client factory only; no shadow session, fake DOM or fixture state.
