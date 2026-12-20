@@ -1,6 +1,9 @@
 // Product-owned copy layered over the retained component catalog. Keys and saved
 // locale preferences stay compatible; translated UI never inherits host branding.
 const EN: Record<string, string> = {
+  "chat.toolCards.searchMaterial": "Search materials",
+  "chat.toolCards.articleDigest": "Find recent articles",
+  "chat.toolCards.materialPage": "Page {page}",
   "modelSetup.required.title": "Connect a model to Mirally",
   "modelSetup.required.body": "Connect an AI provider to start chatting.",
   "modelSetup.required.action": "Connect a model",
@@ -20,6 +23,9 @@ const EN: Record<string, string> = {
   "chat.progressLabels.reflecting": "Reflecting",
 };
 const ZH: Record<string, string> = {
+  "chat.toolCards.searchMaterial": "检索材料原文",
+  "chat.toolCards.articleDigest": "查找近期文章",
+  "chat.toolCards.materialPage": "第 {page} 页",
   "chat.modelControls.mirallySessionModelUnavailable": "暂不支持单独为此会话切换模型。可在「设置 → 模型连接」管理对话模型。",
   "modelSetup.required.title": "为 Mirally 连接模型",
   "modelSetup.required.body": "连接 AI 服务后开始对话。",

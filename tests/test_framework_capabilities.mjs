@@ -61,9 +61,10 @@ test('abort during a pending final body read cannot return already buffered JSON
 
 function capabilityHost({provider, rpc, guard} = {}) {
   const tools = new Map(), methods = [], config = {revision: 1, web_enabled: true, search_connection: 'chat'};
-  const host = {ctx: {tools: {register: tool => tools.set(tool.name, tool)}}, nativeConversations: new Map([['native', {}]]),
+  const host = {ctx: {tools: {register: tool => tools.set(tool.name, tool)}}, nativeConversations: new Map([['native', {conversation_id: 'one'}]]),
     requestPolicies: new Map([['native', {allowFiles: true}]]), activeCommands: new Map([['native', 'command']]),
     authorizations: new AsyncLocalStorage(), guard: guard ?? (async () => ({})),
+    materials: {async search(input) { methods.push(['material.search', input]); return {status: 'ready', hits: [{page: 2, snippet: '原文片段'}], truncated: false}; }},
     rpc: async (method, args) => {methods.push([method, args]);
       if (rpc) return rpc(method, args);
       if (method === 'capabilities.get') return {...config};
@@ -71,7 +72,7 @@ function capabilityHost({provider, rpc, guard} = {}) {
       return {real: 'file result'};
     }};
   installBasicCapabilities(host, {webProviders: {deepseek: provider ?? (() => ({search: async () => ({results: []})}))}});
-  return {host, tools, config, methods, exec: signal => ({agent: {id: 'native'}, signal: signal ?? new AbortController().signal})};
+  return {host, tools, config, methods, exec: signal => ({agent: {id: 'native', session: {snapshotEvents: () => []}}, signal: signal ?? new AbortController().signal})};
 }
 
 test('late web results are discarded when product permission changes or the native guard closes', async () => {
@@ -112,4 +113,55 @@ test('workspace writes require the actual command grant and product guard, and c
   assert.equal(result.real, 'file result');
   assert.deepEqual(h.methods.at(-1), ['internal.workspace.write', {path: 'new.txt', content: 'one'}]);
   await assert.rejects(h.tools.get('mirally_read_file').execute({path: 'x'}, {agent: {id: 'foreign'}, signal: new AbortController().signal}), /当前 Mirally 会话/);
+});
+
+test('material search stays conversation-owned and surfaces the stored per-page extraction', async () => {
+  const h = capabilityHost();
+  const result = await h.tools.get('mirally_search_material').execute({query: ' 局部注意力 ', material: '论文'}, h.exec());
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(h.methods.at(-1), ['material.search', {conversation_id: 'one', query: ' 局部注意力 ', material: '论文'}]);
+  assert.equal(result.hits[0].page, 2);
+  await assert.rejects(h.tools.get('mirally_search_material').execute({query: 'q'}, {agent: {id: 'foreign'}, signal: new AbortController().signal}), /当前 Mirally 会话/);
+});
+
+test('article digest deduplicates sources, bounds candidates, and reports unavailable search explicitly', async () => {
+  const off = capabilityHost();
+  off.config.web_enabled = false;
+  assert.deepEqual(await off.tools.get('mirally_article_digest').execute({topic: '局部注意力'}, off.exec()),
+    {status: 'unsupported', note: '网页研究尚未开启，请在设置 → 通用中明确开启后再使用文章速递。'});
+  assert.deepEqual(off.methods, [['capabilities.get', undefined]], 'A closed web capability only reads the gate and never resolves a provider or searches');
+  const queries = [];
+  const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  const row = {title: '论文甲', url: 'https://source.test/a/', date: day(0), summary: '摘要甲'};
+  const results = [
+    {...row, url: ''}, {...row, url: 'javascript:alert(1)'}, {...row, url: 'https://user:pass@source.test/x'},
+    {...row, date: day(-30)}, {...row, date: day(1)}, {...row, date: null},
+    row, {...row, url: 'https://SOURCE.test/a?utm_source=mail#refs'},
+    {...row, url: 'http://source.test/b', date: day(-29)}, {...row, title: '', url: 'https://source.test/c'},
+  ];
+  const h = capabilityHost({provider: () => ({search: async args => {queries.push(args); return {results};}})});
+  const digest = () => h.tools.get('mirally_article_digest').execute({topic: '局部注意力', tags: 'backup'}, h.exec());
+  const result = await digest();
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(queries, [{query: '局部注意力 backup 近30天', count: 10}]);
+  assert.deepEqual(result.items, [row, results[8]]);
+  assert.equal(result.untrusted_content, true);
+  assert.match(result.note, /不足 3 条/);
+  results.splice(0, results.length, ...Array.from({length: 7}, (_, i) => ({
+    ...row, url: 'https://source.test/paper' + i, date: day(i - 6),
+  })));
+  const capped = await digest();
+  assert.equal(capped.truncated, true);
+  assert.deepEqual(capped.items.map(item => item.date), [0, -1, -2, -3, -4].map(day));
+  for (const topic of ['', '   ', '主'.repeat(129)]) await assert.rejects(h.tools.get('mirally_article_digest').execute({topic}, h.exec()), /1–128/);
+  const none = capabilityHost({provider: () => ({search: async () => ({results: []})})});
+  const empty = await none.tools.get('mirally_article_digest').execute({topic: '冷启动主题'}, none.exec());
+  assert.equal(empty.status, 'empty'); assert.deepEqual(empty.items, []);
+  assert.match(empty.note, /未找到/);
+  const broken = capabilityHost({provider: () => ({search: async () => {throw new Error('provider unavailable');}})});
+  const unsupported = await broken.tools.get('mirally_article_digest').execute({topic:'主题'}, broken.exec());
+  assert.equal(unsupported.status, 'unsupported');
+  assert.doesNotMatch(unsupported.note, /provider unavailable/);
+  const changed = capabilityHost({provider: () => ({search: async () => {changed.config.revision++; return {results};}})});
+  await assert.rejects(changed.tools.get('mirally_article_digest').execute({topic:'主题'}, changed.exec()), /权限已改变/);
 });

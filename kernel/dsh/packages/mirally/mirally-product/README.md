@@ -4,6 +4,8 @@ This private workspace is both the Mirally composition bundle and its product se
 
 The bundle mounts no general shell or unrestricted filesystem tools. Product queries, explicit reminders, preferences, Skills and configured MCP/script extensions use their capability owners. Script confirmation is bound to an authenticated product command rather than model arguments.
 
+The material search tool reads only files referenced by consumed user messages in the active native session. It checks at most 300 matching file records, reports incomplete extraction and quotes physical PDF pages. The manual article digest uses the configured web search and returns up to five dated HTTP(S) candidates from the last 30 UTC calendar days. Both tools treat excerpts as untrusted and recheck Weixin authority before returning results.
+
 The root product launcher supplies repository-relative runtime locations and an isolated home. Normal mode requires user model configuration. Explicit `testMode` mounts a deterministic offline adapter and reports that mode in status and runtime metadata.
 
 Model calls use the existing pi-ai adapter for OpenAI-compatible chat, Responses and Anthropic Messages. Auxiliary calls support text and inline images through the native attachment store. Provider keys remain in the Python private settings and per-configuration adapter references, never the browser response or native log.

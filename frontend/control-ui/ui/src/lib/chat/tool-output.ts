@@ -61,9 +61,36 @@ function formatResponseText(text: string): string {
     : formatted;
 }
 
+/** Plain text only. Keep malformed or clipped responses in the existing raw viewer. */
+function readingOutput(name: string, text: string): string {
+  const value = parseJson(text);
+  if (!isRecord(value)) return text;
+  const parts: string[] = [];
+  if (typeof value.note === "string") parts.push(value.note);
+  if (name === "mirally_search_material" && Array.isArray(value.hits)) {
+    for (const hit of value.hits) {
+      if (!isRecord(hit) || typeof hit.material !== "string" || typeof hit.snippet !== "string") return text;
+      const page = Number.isInteger(hit.page)
+        ? " · " + t("chat.toolCards.materialPage", { page: String(hit.page) })
+        : "";
+      parts.push(hit.material + page + "\n" + hit.snippet);
+    }
+  } else if (name === "mirally_article_digest" && Array.isArray(value.items)) {
+    for (const item of value.items) {
+      if (!isRecord(item) || typeof item.title !== "string" || typeof item.url !== "string"
+          || typeof item.date !== "string" || typeof item.summary !== "string") return text;
+      parts.push([item.title + " · " + item.date, item.url, item.summary].filter(Boolean).join("\n"));
+    }
+  } else if (value.status !== "unsupported") return text;
+  return parts.join("\n\n") || text;
+}
+
 /** Format for display while preserving the captured bytes for Raw/Copy/Download. */
 export function formatToolOutput(card: ToolCard): string | undefined {
   const text = card.outputText;
+  if (text && !card.isError && (card.name === "mirally_search_material" || card.name === "mirally_article_digest")) {
+    return readingOutput(card.name, text);
+  }
   if (
     text === undefined ||
     card.preview ||

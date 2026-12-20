@@ -148,6 +148,14 @@ class BasicCapabilityTests(unittest.TestCase):
         self.assertIn("真实共享文字", extracted["text"])
         self.assertIn("共享字符串索引", extracted["note"])
 
+    def test_workspace_pdf_has_numbered_text_without_a_duplicate_search_payload(self):
+        from tests.test_framework_materials import text_pdf
+        grant = self.granted()
+        (self.external / "paper.pdf").write_bytes(text_pdf(["abstract", "evaluation"]))
+        result = self.call("workspace.read", root_id=grant["id"], path="paper.pdf")
+        self.assertIn("【第 2 页】\nevaluation", result["text"])
+        self.assertNotIn("pages", result)
+
     def test_search_subdirectory_hits_can_be_read_with_the_same_root_without_ambiguous_names(self):
         grant = self.granted()
         (self.external / "docs").mkdir()

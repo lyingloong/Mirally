@@ -764,8 +764,12 @@ export class MirallyProduct extends Service {
       this.nativeErrors.delete(conversation.session_id);
       // The entry point, never the request body, owns this presentation metadata.
       // Store it with the native message so retries and restarts retain the receipt.
+      // An abandoned upload is not a sent attachment. Pin searchable file IDs to the durable user message.
+      const files = materialContent.filter(block => block.type === 'file' || block.type === 'image')
+        .flatMap((block, i) => block.type === 'file' ? [{id: materialIds[i], name: block.attachment.name}] : []);
       const message = Object.freeze({...createUserMessage({content: [{type: 'text', text: request.text}, ...materialContent],
-        source: {kind: 'user', mirally_input_origin: scope?.origin ?? 'desktop'}}), id: messageId});
+        source: {kind: 'user', mirally_input_origin: scope?.origin ?? 'desktop',
+          ...(files.length ? {mirally_files: files} : {})}}), id: messageId});
       handle.agent.followup(message);
       try {
         await this.ctx.sessions.flush(handle.agent.session);
@@ -856,11 +860,16 @@ export class MirallyProduct extends Service {
         this.broadcast('tool', {session_id: conversation.conversation_id, command_id: owner.commandId,
           name: exec.name, id: owner.id, state: 'running', args: args.value, args_truncated: args.truncated});
       }
-      if (policy?.origin === 'weixin' && ['mirally_web_search','mirally_web_fetch','web_search','web_fetch'].includes(exec.name)) {
+      if (policy?.origin === 'weixin' && [
+        'mirally_web_search', 'mirally_web_fetch', 'web_search', 'web_fetch', 'mirally_article_digest', 'mirally_search_material',
+      ].includes(exec.name)) {
         const result = await next();
         exec.signal?.throwIfAborted();
-        await this.checkCommandScope(exec.agent,exec.name);
         await this.guard(exec.agent.id);
+        await this.checkCommandScope(exec.agent, exec.name);
+        if (this.commandPolicy(exec.agent) !== policy)
+          throw failure('微信消息的授权已失效，请重新发起。', 'weixin_scope_revoked', 403);
+        exec.signal?.throwIfAborted();
         return result;
       }
       return next();

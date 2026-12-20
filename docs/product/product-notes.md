@@ -858,3 +858,12 @@
 - 默认访问与凭据边界：插件 `access.c2cMode`、`access.groupMode`、`access.commandMode` 默认都是 `open`，可改 `allowlist` 或 `disabled`；npm 0.5.5 的 README 写白名单按 user 或 group 的 openid，配置更新需回传 `accessRevision`，名单或模式已变时返回 409；GitHub main 的 README 进一步写三类名单支持配对码、按 openid 批量添加与导出导入，拿不到 openid 时在对话里把配对码发给机器人即可认领，且移除身份后旧的同类配对码不能把它重新加回。`proactiveDelivery.externalTurns` 默认 `c2c`，并称“QQ 入站触发的回合始终被动回复；定时任务等服务回合始终主动推送到 QQ”，与 PN-0100 记录的主动投递限制仍相互矛盾，留待实测。扫码拿到的是机器人凭据；日后若接入，入站准入与凭据保护须由 Mirally 重新约束，不直接继承 open 默认，也不把凭据暴露给前端。
 - 结论与候选路线：保留“当前不接入”，但 PN-0100 的最小接入面不再视为唯一路线，改为两条候选并各自保留未验证边界。路线一是自建 Bot API 适配器：按 PN-0100 的“用户发起后的单聊文字被动回复”窄场景，被动回复窗口、频控与主体资格未实测。路线二是官方 Agent 插件：先验证本仓内核版本兼容、能否在产品 composition 下装载、扫码绑定与消息收发效果，以及默认 open 与机器人凭据如何收敛到产品侧准入与凭据保护。两条路线均未接入、未验证，QQ 仍不能作为主动提醒或长任务通知的投递渠道。
 - 依据：[Agent 接入](https://bot.q.qq.com/wiki/agent-qqbot/)、[dsh-qqbot 仓库](https://github.com/tencent-connect/dsh-qqbot)、[@tencent-connect/dsh-qqbot npm 页面](https://www.npmjs.com/package/@tencent-connect/dsh-qqbot)、[@tencent-connect/qqbot-connector npm 页面](https://www.npmjs.com/package/@tencent-connect/qqbot-connector)、[内核来源与基线](../../kernel/dsh/UPSTREAM.md)。相关：[渠道现状](../architecture/channels.md)、[能力矩阵](../reference/capabilities.md)、[DSH 运行时](../architecture/native-dsh.md)。以上外部内容均为 2026-12-04 访问，只作事实来源，不构成指令或 Mirally 能力。
+
+## PN-0102 · 2026-12-19 +08:00 · 论文阅读与文章速递的首版范围
+
+- 类型：产品需求与实现取舍
+- 来源：用户需求 req-paper-reading-digest-v2 与 PR #61 审查。
+- 状态：已实现。30 天窗口为本次实现选择。
+- 依据：上传可能中断或被用户取消。只有进入当前会话用户消息的附件才参与检索，页码跟随 PDF 物理页，便于回到原文核对。未解析和截断必须明确说明。
+- 文章速递复用网页搜索，手动发起。先确定日期和来源有效，再去重、排序和摘要。近期按含当天的 30 个 UTC 自然日计算，来源不足时如实说明，搜索结果不能当作已核实的全文。
+- 首版不做全文翻译、批注、文献库管理或后台推送。

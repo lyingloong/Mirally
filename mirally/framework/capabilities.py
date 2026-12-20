@@ -107,6 +107,8 @@ def read_file(service,root_id="workspace",path=""):
     # propagate as INVALID_PARAMS rejections, and only a failure outside that boundary
     # stays an internal error.
     parsed=parse_material(file.name,data)
+    # Workspace reads already include the page-labelled text. Only uploads need the separate search index.
+    parsed.pop("pages", None)
     return {"name":file.name,"sha256":hashlib.sha256(data).hexdigest(),**parsed}
 
 

@@ -129,7 +129,7 @@
     });
     $('[data-work="source-error"]').hidden = urlsValid;
     const hasSource = !sources.hidden && !!draft.source.trim();
-    $('[data-work="start"]').disabled = sending || pendingReads > 0 || readErrors || !urlsValid || state.chatSending || state.connected === false || !selected || (!draft.goal.trim() && !hasSource && !attachments.length);
+    $('[data-work="start"]').disabled = sending || pendingReads > 0 || readErrors || !urlsValid || state.chatSending || state.connected === false || !selected || (!draft.goal.trim() && (kind === 'digest' || (!hasSource && !attachments.length)));
     $('[data-work="start"]').textContent = sending ? '正在发送…' : pane.runActivity?.working ? '发送补充 ↗' : '发送 ↗';
   }
   function removeAttachment(pane,id) {

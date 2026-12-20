@@ -63,6 +63,34 @@ test('Weixin web result is withheld when remote authority is revoked while await
   await assert.rejects(pending,{code:'weixin_scope_revoked'});
 });
 
+for (const name of ['mirally_search_material', 'mirally_article_digest']) {
+  test(name + ' discards late results on binding revocation, delegation loss or command replacement', async () => {
+    for (const mode of ['binding', 'delegation', 'replacement']) {
+      const f = fixture(), tools = new Map();
+      const policy = f.product.commandPolicies.get('weixin-remote');
+      const release = Promise.withResolvers(), started = Promise.withResolvers();
+      const delayed = () => { started.resolve(); return release.promise; };
+      let revoked = false;
+      if (mode === 'delegation') policy.target_conversation_id = 'target';
+      f.product.checkWeixinDelegation = async () => { if (revoked) throw new Error('delegation lost'); };
+      f.product.ctx.tools = {register: tool => tools.set(tool.name, tool)};
+      f.product.materials = {search: delayed};
+      f.product.rpc = async method => method === 'capabilities.get'
+        ? {revision: 1, web_enabled: true, search_connection: 'chat'} : {model:{provider:'fixture', model_id:'fixture'}};
+      installBasicCapabilities(f.product, {webProviders:{deepseek: () => ({search: delayed})}});
+      const exec = {agent:f.agent, name, arguments: name === 'mirally_search_material' ? {query:'evidence'} : {topic:'evidence'},
+        signal:new AbortController().signal};
+      const pending = f.hooks.get('tools/execute')(exec, () => tools.get(name).execute(exec.arguments, exec));
+      await started.promise;
+      if (mode === 'binding') policy.revision++;
+      if (mode === 'replacement') f.messages.push({id:'desktop-message', source:{kind:'user'}});
+      revoked = true;
+      release.resolve({results:[], hits:[{snippet:'late'}]});
+      await assert.rejects(pending, mode === 'delegation' ? /delegation lost/ : {code:'weixin_scope_revoked'});
+    }
+  });
+}
+
 test('scheduled Weixin turns retain channel authority and allow product writes', async () => {
   const f=fixture();const policy=f.product.commandPolicies.get('weixin-remote');
   Object.assign(policy,{schedule_id:'schedule-1',target_conversation_id:'target',command_id:'weixin-remote'});
