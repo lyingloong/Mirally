@@ -301,6 +301,35 @@ test('session lookup and transcript use the product conversation identity, never
   assert.equal(f.calls.filter(item => item.path.endsWith('/history')).length, before);
 });
 
+test('session summaries project pending human decisions and product events refresh the owning session', async t => {
+  const f = fixture(t);
+  f.sessions[0].pending_attention = {
+    approval: {count: 2, created_at: 101},
+    question: {count: 1, created_at: 202},
+    private_detail: 'must not cross the transport boundary',
+  };
+  const listed = await f.client.request('sessions.list', {archived: 'all'});
+  assert.deepEqual(listed.sessions[0].pendingAttention, {
+    approval: {count: 2, createdAtMs: 101},
+    question: {count: 1, createdAtMs: 202},
+  });
+  assert.equal(listed.sessions[1].pendingAttention, undefined);
+
+  await f.start();
+  const changed = [];
+  const unsubscribe = f.client.addEventListener(event => {
+    if (event.event === 'sessions.changed') changed.push(event.payload);
+  });
+  f.push({type: 'action', action: 'approval-changed', conversation_id: 'one'});
+  f.push({type: 'interaction', action: 'questions-changed', conversation_id: 'one'});
+  await until(() => changed.length === 2, 'pending human decision session changes');
+  assert.deepEqual(changed.map(item => ({key: item.key, agentId: item.agentId, reason: item.reason})), [
+    {key: conversationKey('one'), agentId: 'main', reason: 'approval-changed'},
+    {key: conversationKey('one'), agentId: 'main', reason: 'question-changed'},
+  ]);
+  unsubscribe();
+});
+
 test('native history materials and completed tool blocks survive original-client normalization', async t => {
   const f = fixture(t), prefix = '/api/sessions/one/attachments/';
   const image = {type: 'image', url: prefix + 'image/' + 'a'.repeat(64), fileName: '窗口.png', mimeType: 'image/png', width: 1, height: 1};

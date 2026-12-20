@@ -15,6 +15,18 @@ METHODS.push('sessions.fork', 'sessions.compact');
 const METADATA_FIELDS = new Set(['title', 'label', 'pinned', 'archived', 'model']);
 const PATCH_CONTEXT = new Set(['key', 'sessionKey', 'agentId', 'expectedSessionId', 'expectedMetadataVersion']);
 const modelProvider = (connectionId: string) => `mirally-${connectionId}`;
+function readPendingAttention(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const result: Data = {};
+  for (const [source, target] of [['approval', 'approval'], ['question', 'question']] as const) {
+    const entry = (value as Data)[source];
+    if (entry && Number.isSafeInteger(entry.count) && entry.count > 0
+      && Number.isSafeInteger(entry.created_at) && entry.created_at >= 0) {
+      result[target] = {count: entry.count, createdAtMs: entry.created_at};
+    }
+  }
+  return Object.keys(result).length ? result : undefined;
+}
 function selectionFromReference(value: unknown): Data | null {
   if (value == null || value === '') return null;
   if (typeof value !== 'string') throw new Error('无效的模型选择。');
@@ -214,6 +226,7 @@ export class MirallyBrowserClient {
       // chatShowThinking remains the user's visibility toggle.
       reasoningLevel: 'on', agentId: "main", kind: "direct", updatedAt: s.updated_at, hasActiveRun: s.status === "running", activeRunIds: [...new Set([...(s.active_command_ids || []), ...this.activeRuns(s.id)])],
       backgroundJobCount: typeof s.background_job_count === 'number' ? s.background_job_count : undefined,
+      pendingAttention: readPendingAttention(s.pending_attention),
       modelProvider: modelProvider(s.model_selection?.connection_id ?? defaultConnection), model: s.model_selection?.model_id ?? model.model_id,
       modelOverrideSource: s.model_selection ? 'user' : null}));
   }
@@ -240,7 +253,16 @@ export class MirallyBrowserClient {
       return;
     }
     if (event.type === 'configuration') { this.emit('config.changed', {paths:event.fields || []}); return; }
-    const id = event.session_id; if (!id) { if (["artifact", "action", "inbox", "interaction", "work", "calendar", "schedule"].includes(event.type)) window.dispatchEvent(new CustomEvent("mirally-product-event", {detail: event})); return; }
+    const id = event.session_id; if (!id) {
+      if (["artifact", "action", "inbox", "interaction", "work", "calendar", "schedule"].includes(event.type)) {
+        window.dispatchEvent(new CustomEvent("mirally-product-event", {detail: event}));
+        if ((event.type === "action" || event.type === "interaction") && typeof event.conversation_id === "string") {
+          this.emit("sessions.changed", {key: key(event.conversation_id), agentId: "main",
+            reason: event.type === "action" ? "approval-changed" : "question-changed"});
+        }
+      }
+      return;
+    }
     const runId = event.command_id || this.activeRuns(id).at(-1);
     const partialKey = `${id}:${runId || ""}`;
     if (event.type === 'session-metadata') {this.emit('sessions.changed', {key: key(id), agentId: 'main', reason: 'metadata'}); return;}

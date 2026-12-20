@@ -98,6 +98,12 @@ export class ActionGate {
     return {approvals:[...this.pending.values()].map(entry => entry.value).filter(value => value.conversation_id === conversationId)};
   }
 
+  pendingSummary(conversationId) {
+    const pending = [...this.pending.values()].map(entry => entry.value)
+      .filter(value => value.conversation_id === conversationId);
+    return pending.length ? {count:pending.length, created_at:Math.min(...pending.map(value => value.created_at))} : null;
+  }
+
   async decide({approval_id, conversation_id, allow}) {
     if (typeof approval_id !== 'string' || typeof conversation_id !== 'string' || typeof allow !== 'boolean') throw failure('动作确认参数无效。');
     const entry = this.pending.get(approval_id);
